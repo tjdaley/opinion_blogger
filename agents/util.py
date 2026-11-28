@@ -58,6 +58,20 @@ def get_llm_param(vendor: str, param_name: str, mode: str) -> str:
 
     raise ValueError(f"Unsupported property: {param_name}")
 
+
+# OpenAI model families that reject sampling parameters outright: sending
+# temperature or top_p is a 400, not a silently ignored field. Reasoning models
+# pick their own sampling, so there is nothing to carry over.
+NO_SAMPLING_PARAM_PREFIXES = ("gpt-6",)
+
+
+def accepts_sampling_params(model_name: Optional[str]) -> bool:
+    """Whether this OpenAI model accepts temperature / top_p."""
+    if not model_name:
+        return True
+    return not model_name.strip().lower().startswith(NO_SAMPLING_PARAM_PREFIXES)
+
+
 def configure_model(mode: str = "chat", override_vendor: Optional[str] = None, override_model: Optional[str] = None, no_safety: bool = True) -> Model:
     """
     Configure and return the appropriate LLM model based on settings.
@@ -140,8 +154,13 @@ def configure_model(mode: str = "chat", override_vendor: Optional[str] = None, o
         from pydantic_ai.models.openai import OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider
         provider = OpenAIProvider(api_key=settings.openai_api_key)
-        model = OpenAIResponsesModel(override_model or settings.openai_model, provider=provider, settings=model_settings)
-        return model
+        model_name = override_model or settings.openai_model
+        if not accepts_sampling_params(model_name):
+            # The gpt-6 family errors on temperature/top_p rather than ignoring
+            # them, so send neither and let the model use its own defaults.
+            LOGGER.debug("Model %s rejects sampling parameters; sending none.", model_name)
+            return OpenAIResponsesModel(model_name, provider=provider)
+        return OpenAIResponsesModel(model_name, provider=provider, settings=model_settings)
 
     if llm_vendor == 'anthropic':
         from pydantic_ai.models.anthropic import AnthropicModel
