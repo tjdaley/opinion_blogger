@@ -9,6 +9,7 @@ from util.settings import settings
 from db.models.opinion_tracking import OpinionTrackingInDB
 from db.connection import opinion_tracking_repo
 from util.loggerfactory import LoggerFactory
+from util.post_polish import polish
 
 logger = LoggerFactory.create_logger(__name__)
 
@@ -116,6 +117,11 @@ def run_uploader():
 
     posts: List[OpinionTrackingInDB]
     for post in posts:
+        # Deterministic tidy-up (no LLM): corrects the headline year and drops a
+        # duplicated H1. Assigned back so WordPress and the DB row agree.
+        post.headline, post.body, _ = polish(
+            post.headline, post.body or "", post.opinion_date, post.case_number
+        )
         success = upload_to_wordpress(post)
         if success:
             post.status = 'blog-drafted'
