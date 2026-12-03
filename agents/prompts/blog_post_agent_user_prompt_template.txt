@@ -7,7 +7,7 @@
     - Initial Issue: {legal_issue}
     - The Holding: {holding}
     
-    OPINION TEXT SNIPPET:
+    FULL TEXT OF OPINION:
     <opinion>
     {opinion_text}
     </opinion>
@@ -17,8 +17,9 @@
     1. BASIC CASE INFORMATION
        (a) Fixed Header Text: None
        (b) Content (line 1): "*{case_name}*, {case_number}, {opinion_date}."
-       (b) Content (line 2): "On appeal from {lower_court_name}"
-       (c) Content Style: H4
+       (c) Content (line 2): "On appeal from {lower_court_name}"
+       (d) Content Style: H4
+       (e) Reminder: Do NOT repeat the Headline
     2. BOTTOM LINE ON TOP
        (a) Fixed Header Text: "Synopsis"
        (b) Content: Generate a 2-3 sentence 'Direct Answer' summary. No fluff.
