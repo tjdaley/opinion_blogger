@@ -29,6 +29,7 @@ All five fields must point to the central concept identified in Step 1.
 - Include the four-digit year of decision.
 - Title-case. No brand suffix. No clickbait.
 - The H1 may be slightly more descriptive than the SEO title tag, but must still lead with the central concept.
+- Quality check: Make sure the [Year] portion is really the year the opinion was issued.
 
 GOOD: `Rule 683 Requires Affirmative Trial Setting | Griffith v. Barrett (2026)`
 GOOD: `Double Jeopardy Bars Stacking Continuous Family Violence on Predicate Assault: Boswell v. State (2026)`
