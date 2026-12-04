@@ -31,7 +31,9 @@ async def _classify_one(row: OpinionTrackingInDB, semaphore: asyncio.Semaphore) 
             return False
 
         try:
-            analysis = await analyze_with_full_text(row.case_name or row.headline, row.opinion_text)
+            analysis = await analyze_with_full_text(
+                row.case_name or row.headline, row.opinion_text, row.opinion_date
+            )
         except Exception as e:
             logger.error("LLM classification failed for case %s: %s. Leaving at pending-analysis.", row.case_number, e)
             return False

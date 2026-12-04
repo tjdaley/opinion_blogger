@@ -1,5 +1,6 @@
+import datetime
 import os
-from typing import List
+from typing import List, Optional, Union
 import requests
 import fitz  # pyright: ignore[reportMissingTypeStubs] # PyMuPDF
 from urllib3.util.retry import Retry
@@ -20,6 +21,7 @@ OPINION_LOCAL_PATH = settings.opinion_local_path
 POSTS_LOCAL_PATH = settings.posts_local_path
 SCOTX_URL = settings.scotx_url
 MAX_OPINION_SIZE = settings.max_opinion_size
+MAX_BLOG_OPINION_SIZE = settings.max_blog_opinion_size
 
 # --- BROWSER HEADERS ---
 # Shared Chrome 143 headers to bypass bot detection (e.g. Azure Application Gateway)
@@ -64,33 +66,77 @@ def ensure_directories():
         if not os.path.exists(path):
             os.makedirs(path)
 
-def get_pdf_text(filepath: str, page_limit: int = 5) -> str:
+def get_pdf_text(filepath: str, page_limit: int = 5, max_chars: int = MAX_OPINION_SIZE) -> str:
     """
-    Extracts the first MAX_OPINION_SIZE characters from the PDF for AI analysis.
+    Extracts text from the PDF for AI analysis, subject to a page cap and a
+    character cap. Both caps are silent to the LLM, so anything dropped here is
+    simply invisible downstream -- hence the warnings when either one bites.
 
     Arguments:
         filepath -- path to the PDF file
-        page_limit -- maximum number of pages to read (default 5 for scraping, use 15 for blog generation)
+        page_limit -- maximum number of pages to read. The default of 5 is the
+                      scraping budget (enough to classify the case and pull the
+                      caption data); the blog/Q&A stage reads far more.
+        max_chars -- hard character cap. Defaults to MAX_OPINION_SIZE, the
+                     scraping budget; the blog/Q&A stage passes
+                     MAX_BLOG_OPINION_SIZE.
 
     Returns:
-        Extracted text from the PDF
+        Extracted text from the PDF, truncated to max_chars
     """
     text = ""
     try:
         with fitz.open(filepath) as doc:
+            page_count = doc.page_count  # type: ignore
             for page in doc[:page_limit]:
                 text += page.get_text()  # type: ignore
+        if page_count > page_limit:
+            logger.warning(
+                "Opinion %s is %d pages; read only the first %d.",
+                os.path.basename(filepath), page_count, page_limit
+            )
     except Exception as e:
         logger.error("Error reading PDF %s: %s", filepath, e)
-    return text[:MAX_OPINION_SIZE]  # type: ignore
+    if len(text) > max_chars:
+        logger.warning(
+            "Opinion %s truncated for the LLM: kept %d of %d characters (cap %d).",
+            os.path.basename(filepath), max_chars, len(text), max_chars
+        )
+    return text[:max_chars]  # type: ignore
 
-async def analyze_with_full_text(case_name: str, full_text: str) -> CaseAnalysis:
+
+def format_opinion_date(opinion_date: Union[datetime.date, str, None]) -> str:
+    """
+    Renders the opinion date for a prompt, unambiguously.
+
+    The scrapers take this date from the court's own release list, so it is
+    authoritative -- unlike a year inferred from the case number, which encodes
+    when the APPEAL was filed.
+    """
+    if not opinion_date:
+        return ("not supplied -- use the filing date stated in the opinion text, and if "
+                "the text states none, omit the year rather than guessing one")
+    if isinstance(opinion_date, str):
+        try:
+            opinion_date = datetime.datetime.strptime(opinion_date[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return opinion_date
+    return f"{opinion_date:%B} {opinion_date.day}, {opinion_date.year} (four-digit year: {opinion_date.year})"
+
+async def analyze_with_full_text(
+    case_name: str,
+    full_text: str,
+    opinion_date: Optional[datetime.date] = None,
+) -> CaseAnalysis:
     """
     Uses the actual opinion text to extract professional legal data.
 
     Arguments:
         case_name -- Name of the case
         full_text -- Full text of the court opinion
+        opinion_date -- Date the opinion issued, from the court's release record.
+                        Passed to the analysis agent so the year in the headline
+                        and meta description is known rather than inferred.
 
     Returns:
         Instance of CaseAnalysis
@@ -100,7 +146,10 @@ async def analyze_with_full_text(case_name: str, full_text: str) -> CaseAnalysis
     info_result = await get_case_info_extraction_agent().run(user_prompt=info_prompt)
     case_info: CaseInfo = info_result.output
 
-    prompt = case_analysis_user_prompt.format(opinion_text=full_text)
+    prompt = case_analysis_user_prompt.format(
+        opinion_text=full_text,
+        opinion_date=format_opinion_date(opinion_date),
+    )
     result = await get_case_analysis_agent().run(user_prompt=prompt)
     legal_analysis: CaseLegalAnalysis = result.output
 
@@ -117,7 +166,8 @@ async def analyze_with_full_text(case_name: str, full_text: str) -> CaseAnalysis
         has_substance=case_info.has_substance
     )
 
-def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5) -> str:
+def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5,
+                 max_chars: int = MAX_OPINION_SIZE) -> str:
     """
     Retrieves the opinion text for a given case row. Tries to read from local PDF first;
     if not available, tries to find the opinion text in the database. If neither is available,
@@ -125,14 +175,23 @@ def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5) -> str:
 
     Arguments:
         row -- An instance of OpinionTrackingInDB representing a case
-        page_limit -- maximum number of pages to read (default 5 for scraping, use 15 for blog generation)
+        page_limit -- maximum number of pages to read (default 5 for scraping; the
+                      blog/Q&A stage reads far more)
+        max_chars -- hard character cap on the returned text
     Returns:
         Extracted opinion text
     """
     pdf_path = os.path.join(OPINION_LOCAL_PATH, f"{row.case_number}.pdf")
-    _text = get_pdf_text(pdf_path, page_limit=page_limit) if os.path.exists(pdf_path) else ""
+    _text = get_pdf_text(pdf_path, page_limit=page_limit, max_chars=max_chars) if os.path.exists(pdf_path) else ""
 
     if not _text and row.opinion_text:
+        # Fallback: the cached column was written by the scraper at the 5-page
+        # default, so it is materially shorter than a fresh read of the PDF.
+        logger.warning(
+            "No local PDF for %s; falling back to the cached opinion_text column "
+            "(%d characters, scraped at the 5-page default).",
+            row.case_number, len(row.opinion_text)
+        )
         _text = row.opinion_text
 
     return _text

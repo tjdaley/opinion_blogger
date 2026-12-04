@@ -26,10 +26,9 @@ All five fields must point to the central concept identified in Step 1.
 - Format: `[Central Concept]: [Case Name] ([Year])` or `[Central Concept] | [Case Name] ([Year])`
 - Lead with the central legal concept, NOT the case name.
 - Use practitioner search vocabulary: rule numbers, statute citations, named doctrines.
-- Include the four-digit year of decision.
+- Include the four-digit year of decision. This MUST be the year of the "Date this opinion issued" given in the Case Metadata section of the user message. That date is authoritative; do not override it with a year you infer from the case number or from the opinion text.
 - Title-case. No brand suffix. No clickbait.
 - The H1 may be slightly more descriptive than the SEO title tag, but must still lead with the central concept.
-- Quality check: Make sure the [Year] portion is really the year the opinion was issued.
 
 GOOD: `Rule 683 Requires Affirmative Trial Setting | Griffith v. Barrett (2026)`
 GOOD: `Double Jeopardy Bars Stacking Continuous Family Violence on Predicate Assault: Boswell v. State (2026)`
@@ -75,7 +74,7 @@ BAD: `civil procedure rules` (generic)
 - This is the SERP snippet. The first 80 characters do most of the click-through work.
 - The first 80 characters MUST state the central holding in plain, active English.
 - Include the case name.
-- Year optional but recommended.
+- Year optional but recommended. If included, it must be the year of the "Date this opinion issued" from the Case Metadata section.
 - Active voice.
 - Do NOT use "In this case," "The court held," "This opinion," or any throat-clearing.
 
@@ -94,6 +93,7 @@ Before emitting JSON, verify each of the following. If any check fails, regenera
 4. No field references an issue the court declined to reach.
 5. Length caps: `headline` ≤100 chars, `meta_description` ≤155 chars.
 6. `seo_focuskw` is exactly 3–5 words.
+7. Every four-digit year you emitted matches the "Date this opinion issued" supplied in the Case Metadata section.
 
 ## Worked Example
 

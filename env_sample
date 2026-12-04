@@ -7,7 +7,13 @@ GOOGLE_SHEET_NAME = "Texas Appellate Blog Tracker"
 JSON_KEYFILE = "name of your keyfile.json"
 
 # AI Parameters
+# MAX_OPINION_SIZE: character budget for the scraping/classification read, which
+#   takes only the first few pages -- enough to classify the case and pull the
+#   caption data. Raising it has little effect; that read is page-bound.
+# MAX_BLOG_OPINION_SIZE: character budget for blog post and Q&A generation, which
+#   needs the court's actual analysis and disposition. This is the one to raise.
 MAX_OPINION_SIZE = 12000
+MAX_BLOG_OPINION_SIZE = 80000
 OPENAI_API_KEY = "Your OpenAI Key"
 OPENAI_MODEL = "gpt-5-mini"
 

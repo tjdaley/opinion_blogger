@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 import os
 from typing import List, Union
-from core import get_pdf_text, opinion_text, OPINION_LOCAL_PATH, POSTS_LOCAL_PATH, BROWSER_HEADERS, http
+from core import get_pdf_text, opinion_text, MAX_BLOG_OPINION_SIZE, OPINION_LOCAL_PATH, POSTS_LOCAL_PATH, BROWSER_HEADERS, http
 from agents.q_and_a_agent import get_q_and_a_agent, user_prompt as q_and_a_user_prompt, QandA
 from agents.blog_post_agent import get_blog_post_agent, user_prompt as blog_post_user_prompt
 from agents.case_name_agent import get_case_name_agent, user_prompt as case_name_user_prompt
@@ -13,6 +13,12 @@ from util.loggerfactory import LoggerFactory
 from util.settings import settings
 
 logger = LoggerFactory.create_logger(__name__, loglevel="DEBUG")
+
+# Pages read from the PDF for blog post and Q&A generation. The long opinions are
+# the complex ones -- the ones worth the deepest analysis -- so this covers the
+# tail rather than the median. The character cap (MAX_BLOG_OPINION_SIZE) is the
+# real budget; this just stops a runaway record from being read at all.
+BLOG_PAGE_LIMIT = 40
 
 def opinion_text_from_court_opinion(case_key: str, page_limit: int = 15) -> Union[str, None]:
     """
@@ -117,13 +123,13 @@ async def _process_single_q_and_a(opinion: OpinionTrackingInDB, semaphore: async
     """Process Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
         logger.info("Generating Q&A for case %s: %s", opinion.case_number, opinion.case_name)
-        text = opinion_text(opinion, page_limit=15)
+        text = opinion_text(opinion, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
 
         if not text:
             logger.info("No opinion text found for case %s, attempting to download PDF.", opinion.id)
             local_path = await get_opinion_pdf_path(opinion)
             if local_path:
-                text = get_pdf_text(local_path, page_limit=15)
+                text = get_pdf_text(local_path, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
                 if text:
                     logger.debug("Added opinion text from PDF to database for case %s", opinion.case_number)
                     opinion.opinion_text = text  # Cache the text in the database for future use
@@ -275,7 +281,7 @@ async def generate_blog_post(case_data: OpinionTrackingInDB, opinion_text: str) 
 async def _process_single_blog_post(row: OpinionTrackingInDB, semaphore: asyncio.Semaphore) -> bool:
     """Process blog post and Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
-        _text = opinion_text(row, page_limit=15)
+        _text = opinion_text(row, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
         if not _text:
             logger.warning("Skipping case %s due to missing opinion text.", row.case_number)
             return False

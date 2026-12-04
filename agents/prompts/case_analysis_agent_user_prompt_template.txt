@@ -1,3 +1,15 @@
+## Case Metadata (authoritative)
+
+This date comes from the court's own release record, not from the opinion text.
+It is correct. Use it for any four-digit year you emit.
+
+- Date this opinion issued: {opinion_date}
+
+Do NOT infer the year from the case number: a Texas case number encodes the year
+the APPEAL was filed, which is frequently the year before the opinion issued.
+Do NOT infer it from dates mentioned inside the opinion (hearing dates, trial
+court orders, dates of the underlying events).
+
 ## Court Opinion to Analyze:
 
 {opinion_text}
