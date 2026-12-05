@@ -185,6 +185,15 @@ async def cmd_social_preview(channels: list[str], ref: str):
             from social.card import render_card
             logger.info("Preview image: %s", await render_card(c.card, out_dir / f"{src.wp_id}-{ch}.jpg"))
 
+async def cmd_synopsis(kind: str, dry_run: bool = False, preview: bool = False):
+    """Draft the weekly or SCOTX synopsis from the posts tagged for it."""
+    from synopsis import run as run_synopsis
+    report = await run_synopsis(kind, dry_run=dry_run, preview=preview)
+    logger.info(report.summary())
+    if report.eventful and not (dry_run or preview):
+        notifier.reply(report.summary())
+    return report
+
 async def cmd_social(channel: str, dry_run: bool = False):
     """Publish WordPress posts tagged for Threads or Facebook."""
     from social.publisher import publish_pending
@@ -283,6 +292,18 @@ def main():
     soc_preview = subparsers.add_parser("social-preview", help="Write Threads/Facebook posts locally for one WP post")
     soc_preview.add_argument("channel", choices=["threads", "facebook", "both"])
     soc_preview.add_argument("post", help="WordPress post id or URL")
+    wsyn = subparsers.add_parser("weekly-synopsis",
+                                 help="Draft the weekly synopsis from posts tagged ok_weekly_synopsis")
+    wsyn.add_argument("--dry-run", action="store_true", help="List the queue; draft nothing")
+    wsyn.add_argument("--preview", action="store_true",
+                      help="Write the drafted post to synopsis_previews/ only: no WordPress draft, "
+                           "no tags removed")
+    ssyn = subparsers.add_parser("scotx-synopsis",
+                                 help="Draft the SCOTX synopsis from posts tagged ok_scotx_synopsis")
+    ssyn.add_argument("--dry-run", action="store_true", help="List the queue; draft nothing")
+    ssyn.add_argument("--preview", action="store_true",
+                      help="Write the drafted post to synopsis_previews/ only: no WordPress draft, "
+                           "no tags removed")
     ig_preview = subparsers.add_parser("instagram-preview", help="Render an Instagram carousel locally from a content JSON file")
     ig_preview.add_argument("source", nargs="?", default="instagram/fixtures/mcdowell.json",
                             help="content .json file, or a court_opinion case_key")
@@ -334,6 +355,10 @@ def main():
     elif command == "social-preview":
         chans = ["threads", "facebook"] if args.channel == "both" else [args.channel]
         asyncio.run(cmd_social_preview(chans, args.post))
+    elif command == "weekly-synopsis":
+        asyncio.run(cmd_synopsis("weekly", dry_run=args.dry_run, preview=args.preview))
+    elif command == "scotx-synopsis":
+        asyncio.run(cmd_synopsis("scotx", dry_run=args.dry_run, preview=args.preview))
     elif command == "instagram":
         asyncio.run(cmd_instagram(dry_run=args.dry_run))
     elif command == "instagram-preview":

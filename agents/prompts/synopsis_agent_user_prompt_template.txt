@@ -1,0 +1,11 @@
+{kind_framing}
+
+BATCH DATA:
+- Number of cases: {case_count}
+- Date range of these decisions: {date_range}
+
+CASES (in the order they will appear in the post):
+{case_blocks}
+
+Write the roundup. Emit one entry per case above, in this same order, each
+carrying its REF exactly as given.

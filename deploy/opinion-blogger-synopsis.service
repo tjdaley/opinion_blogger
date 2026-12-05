@@ -1,0 +1,16 @@
+[Unit]
+Description=Draft the weekly and SCOTX synopsis roundups
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/opinion_blogger
+EnvironmentFile=/home/ubuntu/opinion_blogger/.env
+# Each kind is independent and each is a no-op when nothing is tagged for it or
+# when its last roundup is still sitting in drafts. Both run every time.
+ExecStart=/home/ubuntu/opinion_blogger/venv/bin/python3.12 scraper_job.py weekly-synopsis
+ExecStart=/home/ubuntu/opinion_blogger/venv/bin/python3.12 scraper_job.py scotx-synopsis
+OnFailure=opinion-blogger-failure.service

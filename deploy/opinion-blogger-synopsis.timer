@@ -1,0 +1,15 @@
+[Unit]
+Description=Draft the synopsis roundups Friday, Saturday and Sunday
+
+[Timer]
+# Three firings, at most one post. Whichever day you get around to tagging on,
+# the first run after that drafts the roundup and drains the queue; the other
+# two find an empty queue, or an unreviewed draft, and do nothing.
+#
+# 09:00 server time, which is after the 08:00 pipeline run has finished.
+OnCalendar=Fri,Sat,Sun *-*-* 09:00:00
+Persistent=true
+Unit=opinion-blogger-synopsis.service
+
+[Install]
+WantedBy=timers.target

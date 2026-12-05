@@ -19,6 +19,9 @@ from post_migrator import find_case_key
 Kind = Literal["opinion", "commentary"]
 
 _GATE_BLOCK = re.compile(r"<!-- GATE-REVIEW-NOTES START -->.*?<!-- GATE-REVIEW-NOTES END -->", re.S)
+# The list of posts a synopsis was drafted from (see synopsis.py). Operator
+# bookkeeping, never copy: strip it before anything is written from the body.
+_SYNOPSIS_SOURCES = re.compile(r"<!-- SYNOPSIS-SOURCES START.*?SYNOPSIS-SOURCES END -->", re.S)
 _CASE_KEY_TOKEN = re.compile(r"~~[0-9a-fA-F-]{36}~~")
 
 
@@ -37,7 +40,8 @@ class SourcePost:
 
 def from_wp(post: dict[str, Any]) -> SourcePost:
     raw = post["content"]["raw"]
-    body = md(_GATE_BLOCK.sub("", raw), strip=["script", "style"], heading_style="ATX")
+    raw = _SYNOPSIS_SOURCES.sub("", _GATE_BLOCK.sub("", raw))
+    body = md(raw, strip=["script", "style"], heading_style="ATX")
     case_key = find_case_key(body) or None
     body = _CASE_KEY_TOKEN.sub("", body).strip()
 

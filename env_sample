@@ -14,6 +14,16 @@ JSON_KEYFILE = "name of your keyfile.json"
 #   needs the court's actual analysis and disposition. This is the one to raise.
 MAX_OPINION_SIZE = 12000
 MAX_BLOG_OPINION_SIZE = 80000
+
+# Synopsis roundups (synopsis.py). Tag posts with the OK_ tag to queue them;
+# the drafted roundup carries the marker tag, which drives its social format.
+WEEKLY_SYNOPSIS_OK_TAG = "ok_weekly_synopsis"
+WEEKLY_SYNOPSIS_TAG = "weekly_synopsis"
+SCOTX_SYNOPSIS_OK_TAG = "ok_scotx_synopsis"
+SCOTX_SYNOPSIS_TAG = "scotx_synopsis"
+SYNOPSIS_CATEGORY = ""        # optional WordPress category slug for roundups
+SYNOPSIS_AGENT_VENDOR = ""    # blank = LLM_VENDOR
+SYNOPSIS_AGENT_MODEL = ""     # blank = that vendor's default model
 OPENAI_API_KEY = "Your OpenAI Key"
 OPENAI_MODEL = "gpt-5-mini"
 

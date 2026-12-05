@@ -382,6 +382,11 @@ async def process_workflow():
     tag_id_to_mark_success = get_tag_id(tag_to_mark_success)
     tag_to_review = settings.wp_review_tag
     tag_id_review = get_tag_id(tag_to_review)
+    # Roundup posts (weekly / SCOTX synopsis) cover several cases and carry no
+    # case_key of their own, so there is nothing to migrate. Skip them rather
+    # than letting them fail their way into publication_failed every run.
+    synopsis_tag_ids = {t for t in (get_tag_id(settings.weekly_synopsis_tag),
+                                    get_tag_id(settings.scotx_synopsis_tag)) if t}
     posts = get_posts_to_process(tag_to_publish)
 
     def _mark_migrated(post: dict[str, str]) -> bool:
@@ -415,6 +420,10 @@ async def process_workflow():
                 continue
             if tag_id_review and tag_id_review in current_tags:
                 logger.info("Skipping post %s: still flagged for human review.", post.get('id'))
+                continue
+            if synopsis_tag_ids & set(current_tags):
+                logger.info("Skipping post %s: it is a synopsis roundup, not a single case.",
+                            post.get('id'))
                 continue
 
             logger.info("Processing post %s", post.get('id'))

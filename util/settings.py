@@ -122,6 +122,17 @@ class Settings(BaseSettings):
     social_agent_vendor: str = ""  # blank = llm_vendor
     social_agent_model: str = ""
 
+    # Synopsis posts (synopsis.py): a roundup of several already-published posts.
+    # <kind>_ok_tag marks a post as feed material; <kind>_tag marks the roundup
+    # itself, and is what drives the social templates for it.
+    weekly_synopsis_ok_tag: str = "ok_weekly_synopsis"
+    weekly_synopsis_tag: str = "weekly_synopsis"
+    scotx_synopsis_ok_tag: str = "ok_scotx_synopsis"
+    scotx_synopsis_tag: str = "scotx_synopsis"
+    synopsis_category: str = ""        # optional WP category slug for synopsis posts
+    synopsis_agent_vendor: str = ""    # blank = llm_vendor
+    synopsis_agent_model: str = ""     # blank = that vendor's default model
+
     # SCOTXBLOG Settings
     table_element_id: str = "stagingDateTable"
     scotx_url: str = "https://data.scotxblog.com/scotx/staging/decided"

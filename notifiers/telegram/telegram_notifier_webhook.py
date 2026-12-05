@@ -30,6 +30,8 @@ HELP_TEXT = (
     "  instagram [dry]\n"
     "  threads [dry]\n"
     "  facebook [dry]\n"
+    "  weekly_synopsis [dry]\n"
+    "  scotx_synopsis [dry]\n"
     "  promote\n"
     "  approve\n"
     "  all\n"
@@ -90,6 +92,16 @@ async def _run_instagram(dry_run: bool):
     except Exception as e:
         logger.exception("instagram failed")
         _reply(f"instagram error: {e}")
+
+async def _run_synopsis(kind: str, dry_run: bool):
+    """Background task: draft the weekly or SCOTX synopsis from tagged posts."""
+    from synopsis import run as run_synopsis
+    try:
+        report = await run_synopsis(kind, dry_run=dry_run)
+        _reply(("[dry run] " if dry_run else "") + report.summary())
+    except Exception as e:
+        logger.exception("%s synopsis failed", kind)
+        _reply(f"{kind} synopsis error: {e}")
 
 async def _run_social(channel: str, dry_run: bool):
     """Background task: publish (or list) WordPress posts tagged for a channel."""
@@ -180,6 +192,13 @@ async def _dispatch(body: str, background_tasks: BackgroundTasks):
         dry_run = arg.lower() in ("dry", "dry-run", "list")
         _reply(f"Queued Instagram {'dry run' if dry_run else 'publish'}. Will message when done.")
         background_tasks.add_task(_run_instagram, dry_run)
+        return
+
+    if cmd in ("weekly_synopsis", "weekly-synopsis", "scotx_synopsis", "scotx-synopsis"):
+        kind = "weekly" if cmd.startswith("weekly") else "scotx"
+        dry_run = arg.lower() in ("dry", "dry-run", "list")
+        _reply(f"Queued {kind} synopsis {'dry run' if dry_run else 'draft'}. Will message when done.")
+        background_tasks.add_task(_run_synopsis, kind, dry_run)
         return
 
     if cmd in ("threads", "facebook"):
