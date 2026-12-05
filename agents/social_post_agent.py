@@ -24,7 +24,9 @@ class ThreadsDraft(BaseModel):
 class FacebookDraft(BaseModel):
     message: str = Field(min_length=200, max_length=1500, description="The Facebook post body. No URLs.")
     hashtags: List[Annotated[str, Field(pattern=r"^#[A-Za-z0-9]{2,30}$")]] = Field(default_factory=list, max_length=3)
-    # The image card rendered alongside the post (social/cards/facebook_card.html.j2)
+    # The image card rendered alongside the post (social/cards/*.html.j2). On a
+    # roundup the eyebrow is replaced by the court label and the week, which are
+    # computed from the post; card_headline and card_points are always used.
     card_eyebrow: str = Field(max_length=30, description="2-3 word topic label for the top of the image")
     card_headline: str = Field(max_length=80, description="The image headline: a question a client would ask")
     card_points: List[Annotated[str, Field(max_length=75)]] = Field(min_length=2, max_length=3)
@@ -62,6 +64,36 @@ KIND_RULES = {
         "near the end, for anyone who wants to look it up."
     ),
     ("commentary", "attorneys"): "Thomas's own commentary, written for lawyers. Keep his point of view.",
+    ("weekly_synopsis", "attorneys"): (
+        "A weekly roundup of several Texas appellate decisions, each already "
+        "analyzed in full on the site. Do NOT try to cover every case. Pick the "
+        "two or three with the most practice consequence, name the doctrinal hook "
+        "for each, and leave the rest to the link. Lead with the pattern across "
+        "the week if there is one. card_points are those cases, one line each, "
+        "written so a litigator knows immediately whether it touches their docket."
+    ),
+    ("weekly_synopsis", "public"): (
+        "A weekly roundup of several Texas appellate decisions, written for "
+        "lawyers. Translate it. Choose the two or three a parent or spouse would "
+        "actually feel -- a deadline that ended a case, a record that could not be "
+        "fixed later, proof a court insisted on -- and give each one plain "
+        "sentence. No rule or statute numbers, no case names, no count of cases. "
+        "Say what the week means for someone in a case right now."
+    ),
+    ("scotx_synopsis", "attorneys"): (
+        "A roundup of Supreme Court of Texas decisions, each already analyzed in "
+        "full on the site. These bind every court in Texas, so say what is now "
+        "settled that was arguable last week, and do not hedge a holding as though "
+        "it were one court of appeals' view. Pick the two or three with the "
+        "longest reach; leave the rest to the link. Do NOT cover every case."
+    ),
+    ("scotx_synopsis", "public"): (
+        "A roundup of Supreme Court of Texas decisions, written for lawyers. "
+        "Translate it: the state's highest court decided several cases at once. "
+        "Choose the two or three that touch ordinary life and give each one plain "
+        "sentence. Make clear these rules now apply everywhere in Texas. No "
+        "statute numbers, no case names."
+    ),
     ("commentary", "public"): (
         "Thomas's own commentary or advocacy. Keep his voice, point of view, and "
         "conviction. Refer to people the way the post does."

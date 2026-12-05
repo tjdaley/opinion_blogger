@@ -8,9 +8,9 @@ phone, and Facebook shows it uncropped.
 """
 import base64
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List
+from typing import List, Optional, Union
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from PIL import Image
@@ -33,9 +33,33 @@ class CardContent:
     points: List[str] # 2-3 plain-English takeaways
 
 
-async def render_card(content: CardContent, out_path: Path, template: str = "facebook_card.html.j2",
+@dataclass
+class RoundupCardContent:
+    """A weekly or SCOTX roundup card.
+
+    Only `headline` and `items` come from the agent. The court label, the week
+    and the case count are computed from the post, so the card cannot claim a
+    week or a number the post does not support.
+    """
+    eyebrow: str          # "WEEKLY ROUNDUP" / "SUPREME COURT OF TEXAS"
+    week_ending: str      # "December 4, 2026"
+    headline: str         # the through-line across the batch
+    items: List[str]      # 2-4 one-line cases, numbered on the card
+    footer_note: str = ""  # e.g. "All 9 decisions analyzed at the link"
+    variant: str = "weekly"  # "weekly" | "scotx"
+
+
+AnyCard = Union[CardContent, RoundupCardContent]
+TEMPLATES_BY_CARD = {
+    "CardContent": "facebook_card.html.j2",
+    "RoundupCardContent": "roundup_card.html.j2",
+}
+
+
+async def render_card(content: AnyCard, out_path: Path, template: Optional[str] = None,
                       quality: int = 95) -> Path:
     """Render one card and return the written JPEG path."""
+    template = template or TEMPLATES_BY_CARD[type(content).__name__]
     out_path = out_path.resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 

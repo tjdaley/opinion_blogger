@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ c.headline }} - roundup card</title>
+<style>
+  @font-face { font-family: "Inter"; src: url("{{ fonts }}/Inter.ttf"); font-weight: 100 900; }
+  @font-face { font-family: "Playfair Display"; src: url("{{ fonts }}/PlayfairDisplay.ttf"); font-weight: 400 900; }
+  @font-face { font-family: "Playfair Display"; src: url("{{ fonts }}/PlayfairDisplay-Italic.ttf"); font-weight: 400 900; font-style: italic; }
+
+  /* Same brand tokens as the client card and the Instagram slides, arranged
+     dark-first. The cream card speaks to clients; a roundup speaks to the bar,
+     so it wears the navy. Recognizably the same shop, plainly a different kind
+     of post at thumbnail size. */
+  :root {
+    --navy: #0e2a47;
+    --navy-deep: #081a2e;
+    --gold: #f2a900;
+    --gold-deep: #b8660b;
+    --steel: #d6d8d9;
+    --warm: #e9d3c3;
+    --cream: #fbf7f2;
+    --white: #ffffff;
+    --pad: 92px;
+    --accent: var(--gold);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #333; font-family: "Inter", sans-serif; font-variant-numeric: lining-nums; }
+
+  .card {
+    position: relative;
+    width: 1080px; height: 1350px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    color: var(--white);
+    background:
+      radial-gradient(1100px 420px at 100% 0%, rgba(242,169,0,.12), transparent 70%),
+      radial-gradient(900px 520px at 0% 100%, rgba(58,110,170,.20), transparent 70%),
+      linear-gradient(160deg, var(--navy) 0%, var(--navy-deep) 100%);
+  }
+  /* Faint pinstripe, as on the carousel slides */
+  .card::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(90deg, rgba(255,255,255,.028) 0 2px, transparent 2px 36px);
+  }
+  .card::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 14px;
+    background: linear-gradient(90deg, var(--accent) 0%, var(--gold-deep) 100%);
+    z-index: 2;
+  }
+  .card > * { position: relative; z-index: 1; }
+
+  .body { flex: 1 1 auto; min-height: 0; padding: 92px var(--pad) 40px; display: flex; flex-direction: column; }
+
+  .eyebrow {
+    display: inline-block; align-self: flex-start;
+    font-size: 25px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase;
+    color: var(--accent); white-space: nowrap;
+  }
+  .week {
+    margin-top: 16px; font-size: 27px; font-weight: 500; letter-spacing: .04em; color: var(--steel);
+  }
+
+  h1 {
+    font-family: "Playfair Display", serif; font-weight: 700; font-size: 78px; line-height: 1.1;
+    letter-spacing: -.01em; margin: 34px 0 0;
+  }
+  .rule { width: 116px; height: 5px; background: var(--accent); border-radius: 3px; margin: 36px 0 0; }
+
+  /* The cases: numbered, because a roundup is a list and should look like one */
+  ol { list-style: none; margin: 44px 0 0; flex: 1 1 auto; min-height: 0; }
+  ol li {
+    display: grid; grid-template-columns: 94px 1fr; align-items: start;
+    font-size: 38px; line-height: 1.32; color: var(--white);
+    padding: 30px 0; border-top: 2px solid rgba(255,255,255,.14);
+  }
+  ol li:last-child { border-bottom: 2px solid rgba(255,255,255,.14); }
+  ol li .n {
+    width: 58px; height: 58px; margin-top: 2px;
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Playfair Display", serif; font-weight: 700; font-size: 34px;
+    color: var(--accent); border: 3px solid var(--accent); border-radius: 50%;
+  }
+
+  .more { margin-top: 34px; font-size: 28px; font-weight: 600; color: var(--warm); letter-spacing: .02em; }
+
+  /* Footer: who is talking. Deeper band so it reads as a separate zone. */
+  .footer {
+    background: rgba(4,12,22,.55); border-top: 3px solid var(--accent);
+    padding: 36px var(--pad); display: flex; align-items: center; gap: 34px;
+  }
+  .avatar {
+    width: 126px; height: 126px; border-radius: 50%; object-fit: cover; flex: none;
+    border: 5px solid var(--accent);
+  }
+  .who .name { font-family: "Playfair Display", serif; font-weight: 700; font-size: 44px; line-height: 1; }
+  .firm-logo {
+    width: {{ logo_w }}px; height: {{ logo_h }}px; margin-top: 16px; background-color: var(--white);
+    -webkit-mask: url("{{ logo }}") left center / contain no-repeat;
+            mask: url("{{ logo }}") left center / contain no-repeat;
+  }
+  .who .firm-text { margin-top: 14px; font-size: 20px; font-weight: 600; letter-spacing: .26em; color: var(--warm); }
+  .site { margin-left: auto; text-align: right; }
+  .site .url { font-size: 30px; font-weight: 600; color: var(--accent); }
+  .site .cta { margin-top: 10px; font-size: 21px; color: rgba(255,255,255,.72); }
+
+  /* ---------- Supreme Court variant ----------
+     The highest civil court in Texas gets the more formal dress: the court
+     named in a bordered plate, parchment rather than gold for the heading, and
+     squared numerals instead of circles. */
+  .card.scotx {
+    --accent: #e8b74a;
+  }
+  .card.scotx .eyebrow {
+    padding: 14px 26px; border: 2px solid var(--accent); border-radius: 4px;
+    letter-spacing: .26em; color: var(--cream);
+    background: rgba(232,183,74,.10);
+  }
+  .card.scotx .week { margin-top: 22px; }
+  .card.scotx h1 { color: var(--cream); }
+  .card.scotx .rule { width: 180px; height: 3px; box-shadow: 0 9px 0 0 var(--accent); }
+  .card.scotx ol li .n {
+    border-radius: 4px; width: 56px; height: 56px;
+    background: var(--accent); color: var(--navy-deep); border-color: var(--accent);
+  }
+</style>
+</head>
+<body>
+<div class="card {{ 'scotx' if c.variant == 'scotx' else 'weekly' }}">
+  <div class="body">
+    <div class="eyebrow">{{ c.eyebrow }}</div>
+    <div class="week">Week Ending {{ c.week_ending }}</div>
+    <h1>{{ c.headline }}</h1>
+    <div class="rule"></div>
+    <ol>
+      {% for item in c.items %}<li><span class="n">{{ loop.index }}</span><span>{{ item }}</span></li>{% endfor %}
+    </ol>
+    {% if c.footer_note %}<div class="more">{{ c.footer_note }}</div>{% endif %}
+  </div>
+  <div class="footer">
+    <img class="avatar" src="{{ headshot }}" alt="">
+    <div class="who">
+      <div class="name">Thomas J. Daley</div>
+      {% if logo %}<div class="firm-logo" role="img" aria-label="{{ firm }}"></div>{% else %}<div class="firm-text">{{ firm | upper }}</div>{% endif %}
+    </div>
+    <div class="site">
+      <div class="url">thomasjdaley.com</div>
+      <div class="cta">Full analysis at the link</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Shrink the headline first, then the case lines, until everything fits.
+  window.fitText = function () {
+    var body = document.querySelector(".body");
+    var h1 = document.querySelector("h1");
+    var items = document.querySelectorAll("ol li");
+    for (var i = 0; i < 80 && body.scrollHeight > body.clientHeight + 1; i++) {
+      var hs = parseFloat(getComputedStyle(h1).fontSize);
+      if (hs > 52) { h1.style.fontSize = (hs * 0.97) + "px"; continue; }
+      items.forEach(function (el) {
+        el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * 0.97) + "px";
+      });
+    }
+    var eb = document.querySelector(".eyebrow");
+    for (var j = 0; j < 40 && eb.scrollWidth > body.clientWidth - 184; j++) {
+      eb.style.fontSize = (parseFloat(getComputedStyle(eb).fontSize) * 0.97) + "px";
+    }
+    return true;
+  };
+</script>
+</body>
+</html>
