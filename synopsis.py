@@ -72,6 +72,7 @@ class SynopsisKind:
     marker_tag: str     # WP tag marking the roundup itself
     marker_tag_name: str
     framing: str
+    subtitle: str       # H2 under the title; {week_ending} is filled in here
 
 
 KINDS: Dict[str, SynopsisKind] = {
@@ -82,6 +83,7 @@ KINDS: Dict[str, SynopsisKind] = {
         marker_tag=settings.weekly_synopsis_tag,
         marker_tag_name="Weekly Synopsis",
         framing=WEEKLY_FRAMING,
+        subtitle="Summary of Texas Appellate Decisions for the Week Ending {week_ending}",
     ),
     "scotx": SynopsisKind(
         name="scotx",
@@ -90,6 +92,8 @@ KINDS: Dict[str, SynopsisKind] = {
         marker_tag=settings.scotx_synopsis_tag,
         marker_tag_name="SCOTX Synopsis",
         framing=SCOTX_FRAMING,
+        subtitle=("Summary of Decisions from the Supreme Court of Texas "
+                  "for the Week Ending {week_ending}"),
     ),
 }
 
@@ -253,6 +257,28 @@ def collect(kind: SynopsisKind) -> List[Feeder]:
     return feeders
 
 
+def week_ending(feeders: List[Feeder]) -> datetime.date:
+    """The Friday the batch belongs to: the latest decision date, carried
+    forward to Friday unless it already is one.
+
+    Courts hand opinions down midweek as well as on Fridays, so the week a
+    roundup covers is named by its closing Friday rather than by whichever
+    day the last opinion happened to issue.
+    """
+    dates = [f.opinion_date for f in feeders if f.opinion_date]
+    latest = max(dates) if dates else datetime.date.today()
+    return latest + datetime.timedelta(days=(4 - latest.weekday()) % 7)
+
+
+def long_date(d: datetime.date) -> str:
+    """December 4, 2026 -- spelled out, unlike the AP style used on slides."""
+    return f"{d:%B} {d.day}, {d.year}"
+
+
+def subtitle_for(kind: SynopsisKind, feeders: List[Feeder]) -> str:
+    return kind.subtitle.format(week_ending=long_date(week_ending(feeders)))
+
+
 def date_range(feeders: List[Feeder]) -> str:
     """AP-style span of the decisions in this batch."""
     dates = sorted(f.opinion_date for f in feeders if f.opinion_date)
@@ -309,9 +335,12 @@ def reconcile(draft: SynopsisDraft, feeders: List[Feeder]) -> Tuple[List[Pair], 
     return pairs, missed, unknown
 
 
-def assemble(draft: SynopsisDraft, pairs: List[Pair]) -> str:
+def assemble(draft: SynopsisDraft, pairs: List[Pair], subtitle: str = "") -> str:
     """Build the post body. The agent's prose, our structure."""
-    blocks: List[str] = [draft.intro.strip()]
+    blocks: List[str] = []
+    if subtitle:
+        blocks.append(f"## {subtitle}")
+    blocks.append(draft.intro.strip())
     for n, (feeder, entry) in enumerate(pairs, 1):
         blocks.append(f"## {n}. {entry.topic_label.strip()}")
         cite = feeder.citation_line
@@ -463,7 +492,8 @@ async def run(kind_name: str, dry_run: bool = False, preview: bool = False) -> R
         return report
 
     if preview:
-        path = write_preview(kind, draft, assemble(draft, pairs), pairs, missed)
+        path = write_preview(kind, draft, assemble(draft, pairs, subtitle_for(kind, feeders)),
+                             pairs, missed)
         report.notes.append(f"preview only, nothing published and nothing untagged: {path.resolve()}")
         report.notes.append(f"headline: {draft.headline}")
         if missed:
@@ -483,7 +513,7 @@ async def run(kind_name: str, dry_run: bool = False, preview: bool = False) -> R
         return report
 
     try:
-        post = create_draft(kind, draft, assemble(draft, pairs),
+        post = create_draft(kind, draft, assemble(draft, pairs, subtitle_for(kind, feeders)),
                             sources_comment(pairs, kind.ok_tag), marker_id)
     except Exception as e:
         logger.exception("Could not create the %s draft", kind.label)

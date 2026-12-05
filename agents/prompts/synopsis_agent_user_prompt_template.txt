@@ -7,5 +7,9 @@ BATCH DATA:
 CASES (in the order they will appear in the post):
 {case_blocks}
 
+A subtitle naming the court and the week ending date is added automatically
+above your intro. Do not write it, and do not open the intro by restating the
+court name or the date range.
+
 Write the roundup. Emit one entry per case above, in this same order, each
 carrying its REF exactly as given.
