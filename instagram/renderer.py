@@ -10,7 +10,7 @@ Instagram accepts JPEG only, so Chromium writes JPEG directly.
 import base64
 import io
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from PIL import Image
@@ -48,13 +48,13 @@ def _png_size(path: Path) -> Optional[tuple[int, int]]:
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
-def render_html(content: CarouselContent) -> str:
+def render_html(content: Any, template: str = "carousel.html.j2") -> str:
     env = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape(["j2", "html"]))
     headshot = _find_asset("headshot")
     logo = _find_asset("logo")
     size = _png_size(logo) if logo else None
     logo_w = round(LOGO_HEIGHT * size[0] / size[1]) if size else LOGO_HEIGHT * 4
-    return env.get_template("carousel.html.j2").render(
+    return env.get_template(template).render(
         logo_w=logo_w,
         logo_h=LOGO_HEIGHT,
         c=content,
@@ -67,12 +67,13 @@ def render_html(content: CarouselContent) -> str:
     )
 
 
-async def render_slides(content: CarouselContent, out_dir: Path, quality: int = 95) -> List[Path]:
+async def render_slides(content: Any, out_dir: Path, quality: int = 95,
+                        template: str = "carousel.html.j2") -> List[Path]:
     """Render every slide to out_dir/slide-N.jpg and return the paths in order."""
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / "carousel.html"
-    html_path.write_text(render_html(content), encoding="utf-8")
+    html_path.write_text(render_html(content, template), encoding="utf-8")
 
     paths: List[Path] = []
     async with async_playwright() as pw:

@@ -110,18 +110,31 @@ async def cmd_seo_titles():
 async def cmd_instagram_preview(source: str):
     """Render a carousel locally, without posting.
 
-    `source` is either a content JSON file, or a court_opinion case_key - in
-    which case the Instagram agent writes the content from the approved post.
+    `source` is a content JSON file, a WordPress post id or URL (a roundup
+    post renders its roundup carousel), or a court_opinion case_key - in which
+    case the Instagram agent writes the content from the approved post.
     """
     import json
     from pathlib import Path
     from instagram.models import CarouselContent
     from instagram.renderer import render_slides
+    template = "carousel.html.j2"
     src = Path(source)
     if src.suffix == ".json":
         content = CarouselContent.model_validate(json.loads(src.read_text(encoding="utf-8")))
         # A saved preview's content.json re-renders into its own folder.
         name = src.parent.name if src.stem == "content" else src.stem
+    elif source.isdigit() or source.startswith("http"):
+        from instagram.roundup_content import build_roundup_carousel
+        from social.source import from_wp
+        post = from_wp(_fetch_wp_post(source))
+        if not post.is_synopsis:
+            logger.error("Post %s is not a roundup; pass a case_key for a single-case "
+                         "carousel.", source)
+            return
+        content = await build_roundup_carousel(post)
+        template = "roundup.html.j2"
+        name = f"roundup-{post.wp_id}"
     else:
         from db.connection import court_opinion_repo
         from instagram.content import build_carousel
@@ -132,7 +145,7 @@ async def cmd_instagram_preview(source: str):
         content = await build_carousel(opinion)
         name = opinion.slug or source
     out_dir = Path("instagram_previews") / name
-    paths = await render_slides(content, out_dir)
+    paths = await render_slides(content, out_dir, template=template)
     (out_dir / "content.json").write_text(content.model_dump_json(indent=2), encoding="utf-8")
     (out_dir / "caption.txt").write_text(content.caption, encoding="utf-8")
     logger.info("Preview ready: %s (%d slides)", out_dir.resolve() / "carousel.html", len(paths))
@@ -306,7 +319,8 @@ def main():
                            "no tags removed")
     ig_preview = subparsers.add_parser("instagram-preview", help="Render an Instagram carousel locally from a content JSON file")
     ig_preview.add_argument("source", nargs="?", default="instagram/fixtures/mcdowell.json",
-                            help="content .json file, or a court_opinion case_key")
+                            help="content .json file, a WordPress post id or URL for a "
+                                 "roundup, or a court_opinion case_key")
 
     args = parser.parse_args()
 

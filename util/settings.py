@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     instagram_ok_category: str = "instagram"
     instagram_bucket: str = "instagram-media"           # public Supabase Storage bucket
     instagram_max_posts_per_run: int = 1                # spread posts out across runs
+    instagram_roundup_max_slides: int = 5               # cases featured on a roundup carousel
     instagram_token_file: str = "instagram_token.json"  # refreshed token is persisted here
 
     # Threads

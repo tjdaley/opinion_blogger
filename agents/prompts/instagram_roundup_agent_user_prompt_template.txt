@@ -1,0 +1,15 @@
+{kind_framing}
+
+ROUNDUP: {title}
+Week ending: {week_ending}
+Cases in the roundup: {case_count}
+Slides available for cases: {max_slides} (you may use fewer)
+
+OPENING OF THE ROUNDUP:
+{intro}
+
+THE CASES:
+{case_blocks}
+
+Choose the cases that carry the week, write one slide for each, and write the
+caption. Keep the cases in the order given and echo each REF exactly.

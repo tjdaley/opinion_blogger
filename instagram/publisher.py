@@ -7,9 +7,14 @@ Selection is by WordPress tag, mirroring post_migrator.process_workflow:
 
 Per post: generate slide text -> render JPEGs -> host them -> create carousel
 containers -> publish -> record the media id -> swap WP tags -> delete hosted
-images. The media id is saved to court_opinions BEFORE the tags are swapped, so
-a post whose re-tag fails is recognized next run and only re-tagged, never
-published twice.
+images. The media id is saved BEFORE the tags are swapped, so a post whose
+re-tag fails is recognized next run and only re-tagged, never published twice.
+
+Two kinds of post go through here. A single-case post is matched to its
+court_opinions row and recorded there. A roundup (weekly or SCOTX synopsis)
+covers several cases and has no row of its own, so it is built from the
+published post itself and recorded in social_posts, the same table Threads and
+Facebook use.
 """
 import datetime
 import tempfile
@@ -21,11 +26,13 @@ import httpx
 import requests
 from markdownify import markdownify as md
 
-from db.connection import court_opinion_repo
+from db.connection import court_opinion_repo, social_post_repo
 from db.models.court_opinion import CourtOpinionInDB
 from instagram import graph, storage
 from instagram.content import build_carousel
 from instagram.renderer import render_slides
+from instagram.roundup_content import build_roundup_carousel
+from social.source import from_wp
 from post_migrator import find_case_key, get_posts_to_process, get_tag_id, update_terms
 from util.loggerfactory import LoggerFactory
 from util.settings import settings
@@ -148,6 +155,50 @@ async def _publish_one(post: dict, opinion: CourtOpinionInDB) -> str:
     return link or f"media {media_id}"
 
 
+CHANNEL = "instagram"   # how a roundup is recorded in social_posts
+
+
+def _roundup_already_posted(wp_id: int):
+    return social_post_repo.select_one(condition={"wp_post_id": wp_id, "channel": CHANNEL})
+
+
+async def _publish_roundup(post: dict) -> str:
+    """Publish a roundup carousel built from the published post itself."""
+    src = from_wp(post)
+    content = await build_roundup_carousel(src)
+    prefix = storage.new_prefix(f"roundup-{src.wp_id}")
+    with tempfile.TemporaryDirectory() as tmp:
+        slides = await render_slides(content, Path(tmp), template="roundup.html.j2")
+        urls = storage.upload_slides(prefix, slides)
+
+    children = [graph.create_carousel_item(u, alt) for u, alt in zip(urls, content.alt_texts)]
+    for c in children:
+        graph.wait_until_ready(c)
+    carousel = graph.create_carousel(children, content.caption)
+    graph.wait_until_ready(carousel)
+    media_id = graph.publish(carousel)
+    logger.info("Published roundup %s to Instagram as media %s", src.title, media_id)
+
+    # Record first: from here on, a failure must never lead to a second publish.
+    link = graph.permalink(media_id)
+    try:
+        social_post_repo.insert({
+            "wp_post_id": src.wp_id, "channel": CHANNEL, "audience": "attorneys",
+            "remote_id": media_id, "permalink": link,
+            "content": content.model_dump(mode="json"),
+            "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
+    except Exception as e:
+        raise PublishedButUnrecorded(
+            f"LIVE as media {media_id}, but saving that to the DB failed: {e}") from e
+
+    try:
+        storage.delete_prefix(prefix)
+    except Exception as e:
+        logger.warning("Could not delete hosted slides %s (sweep will): %s", prefix, e)
+    return link or f"media {media_id}"
+
+
 async def publish_pending(dry_run: bool = False, limit: Optional[int] = None) -> RunReport:
     report = RunReport()
     limit = settings.instagram_max_posts_per_run if limit is None else limit
@@ -175,6 +226,14 @@ async def publish_pending(dry_run: bool = False, limit: Optional[int] = None) ->
 
     if dry_run:
         for p in posts:
+            src = from_wp(p)
+            if src.is_synopsis:
+                done = _roundup_already_posted(src.wp_id)
+                state = ("already posted (will re-tag)" if done
+                         else f"roundup, {src.case_count} cases" if src.case_count
+                         else "roundup with no numbered cases")
+                report.deferred.append(f"{_title(p)} [{state}]")
+                continue
             key = _case_key(p)
             op = court_opinion_repo.select_one(condition={"case_key": key}) if key else None
             state = ("no case key" if not key else "not migrated yet" if not op
@@ -196,17 +255,25 @@ async def publish_pending(dry_run: bool = False, limit: Optional[int] = None) ->
     attempted = 0
     for post in posts:
         title = _title(post)
-        key = _case_key(post)
-        opinion = court_opinion_repo.select_one(condition={"case_key": key}) if key else None
-        if not opinion:
-            report.deferred.append(f"{title} (not migrated to court_opinions yet)")
-            continue
+        is_roundup = from_wp(post).is_synopsis
 
-        if opinion.instagram_media_id:
-            # Published on an earlier run whose re-tag didn't stick.
-            _mark_published(post, ok_id, done_id, category_id)
-            report.notes.append(f"re-tagged already-posted {title}")
-            continue
+        if is_roundup:
+            if _roundup_already_posted(post["id"]):
+                _mark_published(post, ok_id, done_id, category_id)
+                report.notes.append(f"re-tagged already-posted {title}")
+                continue
+            opinion = None
+        else:
+            key = _case_key(post)
+            opinion = court_opinion_repo.select_one(condition={"case_key": key}) if key else None
+            if not opinion:
+                report.deferred.append(f"{title} (not migrated to court_opinions yet)")
+                continue
+            if opinion.instagram_media_id:
+                # Published on an earlier run whose re-tag didn't stick.
+                _mark_published(post, ok_id, done_id, category_id)
+                report.notes.append(f"re-tagged already-posted {title}")
+                continue
 
         if attempted >= limit:
             report.deferred.append(title)
@@ -214,7 +281,8 @@ async def publish_pending(dry_run: bool = False, limit: Optional[int] = None) ->
         attempted += 1
 
         try:
-            link = await _publish_one(post, opinion)
+            link = (await _publish_roundup(post) if is_roundup
+                    else await _publish_one(post, opinion))
             _mark_published(post, ok_id, done_id, category_id)
             report.published.append(f"{title}\n    {link}")
         except TRANSIENT as e:

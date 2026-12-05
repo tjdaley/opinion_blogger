@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ c.eyebrow }} {{ c.week_ending }} - Instagram carousel</title>
+<style>
+  @font-face { font-family: "Inter"; src: url("{{ fonts }}/Inter.ttf"); font-weight: 100 900; }
+  @font-face { font-family: "Playfair Display"; src: url("{{ fonts }}/PlayfairDisplay.ttf"); font-weight: 400 900; }
+  @font-face { font-family: "Playfair Display"; src: url("{{ fonts }}/PlayfairDisplay-Italic.ttf"); font-weight: 400 900; font-style: italic; }
+
+  /* txfamlaw.com brand tokens, as on the single-case carousel. The roundup
+     differs in its cover, not its vocabulary. */
+  :root {
+    --navy: #0e2a47;
+    --navy-deep: #081a2e;
+    --gold: #f2a900;
+    --gold-dark: #b8660b;
+    --steel: #d6d8d9;
+    --warm: #e9d3c3;
+    --cream: #fbf7f2;
+    --white: #ffffff;
+    --pad: 96px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #333; font-family: "Inter", sans-serif; font-variant-numeric: lining-nums; }
+
+  .slide {
+    position: relative;
+    width: 1080px; height: 1350px;
+    overflow: hidden;
+    color: var(--white);
+    background:
+      radial-gradient(1100px 380px at 100% 0%, rgba(242,169,0,.10), transparent 70%),
+      radial-gradient(900px 500px at 0% 100%, rgba(58,110,170,.18), transparent 70%),
+      linear-gradient(160deg, var(--navy) 0%, var(--navy-deep) 100%);
+    display: flex; flex-direction: column;
+    padding: var(--pad);
+    margin-bottom: 40px;
+  }
+  .slide::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(90deg, rgba(255,255,255,.028) 0 2px, transparent 2px 36px);
+  }
+  .slide > * { position: relative; }
+
+  .eyebrow {
+    font-weight: 600; font-size: 26px; letter-spacing: .22em; text-transform: uppercase;
+    color: var(--gold); white-space: nowrap;
+  }
+  .eyebrow .dot { opacity: .6; margin: 0 .5em; }
+  .rule { width: 120px; height: 4px; background: var(--gold); border-radius: 2px; }
+
+  h1, h2 { font-family: "Playfair Display", serif; font-weight: 700; line-height: 1.12; letter-spacing: -.005em; }
+
+  .fit { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center; }
+
+  .footer {
+    margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between;
+    padding-top: 40px;
+  }
+  .wordmark { line-height: 1; text-align: left; }
+  .firm-logo {
+    width: {{ logo_w }}px; height: {{ logo_h }}px; margin-top: 18px;
+    background-color: var(--logo-color, var(--white));
+    -webkit-mask: url("{{ logo }}") left center / contain no-repeat;
+            mask: url("{{ logo }}") left center / contain no-repeat;
+  }
+  .wordmark .name { font-family: "Playfair Display", serif; font-style: italic; font-weight: 700; font-size: 52px; }
+  .wordmark .sub { margin-top: 10px; font-size: 17px; font-weight: 600; letter-spacing: .32em; color: var(--steel); }
+  .pager { font-size: 24px; font-weight: 500; color: var(--steel); letter-spacing: .1em; }
+  .pager b { color: var(--gold); font-weight: 700; }
+
+  .avatar {
+    border-radius: 50%; object-fit: cover; display: block;
+    border: 6px solid var(--gold);
+    box-shadow: 0 0 0 10px var(--navy), 0 0 0 12px rgba(242,169,0,.55);
+  }
+
+  /* ---------- 1. Cover ----------
+     Gold field, navy type: the inverse of a single-case cover, so a roundup is
+     recognizable in the grid before a word is read. */
+  .cover {
+    background: linear-gradient(160deg, #f5b51f 0%, var(--gold) 55%, #e29a00 100%);
+    color: var(--navy); --logo-color: var(--navy);
+  }
+  .cover::before { background: repeating-linear-gradient(90deg, rgba(14,42,71,.035) 0 2px, transparent 2px 36px); }
+  .cover .eyebrow { color: var(--navy); }
+  .cover .rule { background: var(--navy); }
+  .cover .fit { justify-content: flex-start; padding-top: 86px; }
+  .cover .week { margin-top: 14px; font-size: 30px; font-weight: 600; color: rgba(14,42,71,.78); }
+  .cover h1 { font-size: 100px; margin: 40px 0 44px; }
+  .cover .count {
+    display: inline-block; align-self: flex-start;
+    padding: 14px 28px; border: 3px solid var(--navy); border-radius: 999px;
+    font-size: 26px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  }
+  .cover .byline { display: flex; align-items: center; gap: 30px; }
+  .cover .byline .avatar {
+    width: 150px; height: 150px; border-color: var(--navy);
+    box-shadow: 0 0 0 10px rgba(255,255,255,.35), 0 0 0 12px rgba(14,42,71,.25);
+  }
+  .cover .byline .who { font-family: "Playfair Display", serif; font-weight: 700; font-size: 50px; }
+  .cover .byline .role { margin-top: 6px; font-size: 22px; letter-spacing: .18em; text-transform: uppercase; color: rgba(14,42,71,.7); }
+  .cover .swipe { font-size: 26px; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--navy); }
+
+  /* The Supreme Court wears cream rather than gold: same inversion, more formal. */
+  .cover.scotx {
+    background: linear-gradient(160deg, #ffffff 0%, var(--cream) 52%, #efe5d8 100%);
+  }
+  .cover.scotx::before { background: repeating-linear-gradient(90deg, rgba(14,42,71,.045) 0 2px, transparent 2px 36px); }
+  .cover.scotx .eyebrow {
+    display: inline-block; align-self: flex-start;
+    padding: 13px 24px; border: 2px solid var(--gold-dark); border-radius: 4px;
+    color: var(--gold-dark); letter-spacing: .26em;
+  }
+  .cover.scotx .rule { background: var(--gold-dark); box-shadow: 0 8px 0 0 var(--gold-dark); height: 3px; width: 190px; }
+  .cover.scotx .count { border-color: var(--gold-dark); color: var(--gold-dark); }
+
+  /* ---------- 2..n. One case per slide ---------- */
+  .case .num {
+    font-family: "Playfair Display", serif; font-weight: 700; font-size: 150px; line-height: .8;
+    color: transparent; -webkit-text-stroke: 3px rgba(242,169,0,.55);
+  }
+  .case .topic { margin-top: 30px; font-size: 30px; font-weight: 700; letter-spacing: .16em;
+                 text-transform: uppercase; color: var(--gold); }
+  .case h2 { font-size: 62px; font-weight: 600; margin-top: 30px; }
+  .case .who {
+    margin-top: 44px; padding-top: 30px; border-top: 2px solid rgba(255,255,255,.16);
+  }
+  .case .who .name { font-family: "Playfair Display", serif; font-style: italic; font-weight: 700; font-size: 44px; }
+  .case .who .cite { margin-top: 12px; font-size: 25px; color: var(--steel); }
+
+  /* ---------- last. Read the rest ---------- */
+  .cta { align-items: center; text-align: center; }
+  .cta .fit { align-items: center; }
+  .cta .avatar { width: 300px; height: 300px; margin-bottom: 48px; }
+  .cta h2 { font-size: 74px; }
+  .cta .rule { margin: 40px auto; }
+  .cta .more { font-size: 34px; font-weight: 600; color: var(--warm); }
+  .cta .link { margin-top: 36px; font-size: 40px; font-weight: 600; color: var(--gold); letter-spacing: .02em; }
+  .cta .site { margin-top: 14px; font-size: 32px; color: var(--steel); }
+  .cta .disclaimer { margin-top: 54px; max-width: 800px; font-size: 21px; line-height: 1.5; color: rgba(214,216,217,.72); }
+  .cta .footer { width: 100%; }
+</style>
+</head>
+<body>
+
+{% set total = c.slide_count %}
+
+{# ---------- 1. Cover ---------- #}
+<section class="slide cover {{ 'scotx' if c.variant == 'scotx' else '' }}">
+  <div class="eyebrow">{{ c.eyebrow }}{% if c.topic_label %}<span class="dot">·</span>{{ c.topic_label }}{% endif %}</div>
+  <div class="fit">
+    <div class="week">Week ending {{ c.week_ending }}</div>
+    <h1>{{ c.hook }}</h1>
+    <div class="rule"></div>
+    <div style="margin-top: 44px">
+      <span class="count">{{ c.case_count }} decision{{ '' if c.case_count == 1 else 's' }} analyzed</span>
+    </div>
+  </div>
+  <div class="footer">
+    <div class="byline">
+      <img class="avatar" src="{{ headshot }}" alt="">
+      <div>
+        <div class="who">Thomas J. Daley</div>
+        {% if logo %}<div class="firm-logo" role="img" aria-label="{{ firm }}"></div>{% else %}<div class="role">{{ firm }}</div>{% endif %}
+      </div>
+    </div>
+    <div class="swipe">Swipe →</div>
+  </div>
+</section>
+
+{# ---------- 2..n. The cases ---------- #}
+{% for s in c.featured %}
+<section class="slide case">
+  <div class="num">{{ "%02d"|format(loop.index) }}</div>
+  <div class="fit" style="justify-content: flex-start">
+    <div class="topic">{{ s.topic_label }}</div>
+    <h2>{{ s.takeaway }}</h2>
+    <div class="who">
+      <div class="name">{{ s.case_name }}</div>
+      {% if s.citation_line %}<div class="cite">{{ s.citation_line }}</div>{% endif %}
+    </div>
+  </div>
+  {% set page = loop.index + 1 %}{% include "_footer.html.j2" %}
+</section>
+{% endfor %}
+
+{# ---------- last. Read the rest ---------- #}
+<section class="slide cta">
+  <div class="fit">
+    <img class="avatar" src="{{ headshot }}" alt="">
+    <h2>Read the full<br>roundup</h2>
+    <div class="rule"></div>
+    <div class="more">{{ c.more_note }}</div>
+    <div class="link">Link in bio</div>
+    <div class="site">thomasjdaley.com</div>
+    <p class="disclaimer">General information only, not legal advice. Reading this post does not create an attorney–client relationship. Every case turns on its own facts.</p>
+  </div>
+  {% set page = total %}{% include "_footer.html.j2" %}
+</section>
+
+<script>
+  // Shrink type in any .fit box whose content overflows, in 2% steps, so a long
+  // takeaway or case name degrades gracefully instead of being clipped.
+  window.fitText = function () {
+    document.querySelectorAll(".fit").forEach(function (box) {
+      var targets = box.querySelectorAll("h1, h2, .name, .topic");
+      for (var i = 0; i < 90 && box.scrollHeight > box.clientHeight + 1; i++) {
+        targets.forEach(function (el) {
+          el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * 0.98) + "px";
+        });
+      }
+    });
+    document.querySelectorAll(".eyebrow").forEach(function (eb) {
+      var room = 1080 - 2 * 96;
+      for (var j = 0; j < 40 && eb.scrollWidth > room; j++) {
+        eb.style.fontSize = (parseFloat(getComputedStyle(eb).fontSize) * 0.97) + "px";
+      }
+    });
+    return true;
+  };
+</script>
+</body>
+</html>
