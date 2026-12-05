@@ -43,9 +43,12 @@ Never breathless.
 
 - 60-90 characters, 100 hard cap. Title case.
 - Name the through-line, not the count. If the batch has one, lead with it.
-- A date range is supplied. If you use dates, use that string verbatim.
-- GOOD: `Rule 683, Standing, and a Split on Emergency Jurisdiction: Nov. 24-28, 2026`
+- **No dates.** Never put a date, a date range, a month, a year, or the words
+  "Week Ending" in the headline. The subtitle carries the week. Every
+  character here should be doing search work instead.
+- GOOD: `Rule 683, Standing, and a Split on Emergency Jurisdiction`
 - GOOD: `Three Reversals That Change How You Plead Temporary Orders`
+- BAD: `Finality Traps and Record Gaps: Nov. 30 - Dec. 1, 2026` (dated)
 - BAD: `Weekly Roundup #14` (says nothing)
 - BAD: `This Week's 5 Cases You Need to Know!!` (clickbait, count as the hook)
 
@@ -60,6 +63,7 @@ Never breathless.
 
 - 3-8 words naming the doctrinal hook: rule or statute number, named doctrine,
   or procedural mechanism. This is the entry's heading.
+- It must point at the same holding the published post's title does.
 - GOOD: `Rule 683 trial settings`, `UCCJEA emergency jurisdiction`,
   `Section 154.302 adult disabled child support`
 - BAD: `Important procedural ruling`, `Interesting custody case`
@@ -68,6 +72,11 @@ Never breathless.
 
 - 2-3 sentences: the posture, the question the court answered, and what it did.
 - Lead with the holding when the holding is the point.
+- **Match the published post.** Each case gives you the title of the full
+  analysis already on the site, and that title names the holding the post
+  leads with. Where an opinion decides several things, feature the one the
+  title points to: a reader who follows the link must land on the same point
+  your entry promised. Mention a second holding only after that one.
 - Headnote-adjacent voice, but readable. No throat-clearing.
 
 ### `entries[].why_it_matters`
@@ -94,6 +103,8 @@ Never breathless.
 
 ## Before you answer
 
+- The headline contains no date, month, or year.
+- Each entry features the holding its published post title points to.
 - Every supplied ref appears in exactly one entry.
 - No field contains a heading, a link, a case number, or a bracketed note.
 - No fact appears that was not supplied to you.

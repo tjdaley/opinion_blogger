@@ -2,7 +2,8 @@
 
 BATCH DATA:
 - Number of cases: {case_count}
-- Date range of these decisions: {date_range}
+- Date range of these decisions: {date_range} (context only -- this date must
+  not appear in the headline)
 
 CASES (in the order they will appear in the post):
 {case_blocks}

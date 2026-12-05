@@ -24,6 +24,7 @@ Three guarantees, in the order they matter:
     re-tagging them is copy and paste.
 """
 import datetime
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -128,7 +129,11 @@ class Feeder:
         return " &middot; ".join(parts)
 
     def prompt_block(self) -> str:
-        lines = [f"REF: {self.ref}", f"Case: {self.case_name}"]
+        # The post title is always included: it names the holding the published
+        # analysis leads with, and an opinion often has several. Without it the
+        # roundup entry can feature a different point than the post it links to.
+        lines = [f"REF: {self.ref}", f"Case: {self.case_name}",
+                 f"Published post title: {self.title}"]
         if self.court:
             lines.append(f"Court: {court_label(self.court)}")
         if self.opinion_date:
@@ -142,9 +147,9 @@ class Feeder:
         if self.takeaway:
             lines.append(f"Litigation takeaway: {self.takeaway}")
         if not (self.legal_issue or self.holding or self.takeaway):
-            # A post with no case data behind it (commentary, or not yet
-            # analyzed): give the agent the title and nothing invented.
-            lines.append(f"Post title: {self.title}")
+            # No case data behind this post (commentary, or not yet analyzed):
+            # the title above is all there is, and nothing may be invented.
+            lines.append("No case analysis on file: work only from the title.")
         return "\n".join(lines)
 
 
@@ -255,6 +260,29 @@ def collect(kind: SynopsisKind) -> List[Feeder]:
                                 -(f.opinion_date.toordinal() if f.opinion_date else 0),
                                 f.ref))
     return feeders
+
+
+# A separator that starts a trailing clause: a colon or pipe, or a dash with
+# space around it. Intra-word hyphens ("Court-Ordered") are deliberately not
+# separators.
+_TAIL_SEP = re.compile(r"(?:\s*[:|]\s*|\s+[-\u2013\u2014]\s+)")
+_MONTHS = r"Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec"
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_MONTH_DAY = re.compile(r"\b(?:" + _MONTHS + r")[a-z]*\.?\s*\d", re.I)
+
+
+def strip_headline_date(headline: str) -> Tuple[str, bool]:
+    """Drop a trailing date clause from the headline.
+
+    The week belongs in the subtitle, not the title tag, where it costs
+    keyword room and dates the post for every later reader. The prompt says
+    so; this makes it true even when the writer slips.
+    """
+    for m in _TAIL_SEP.finditer(headline):
+        tail = headline[m.end():]
+        if len(tail) <= 45 and (_YEAR.search(tail) or _MONTH_DAY.search(tail)):
+            return headline[:m.start()].rstrip(" :|-\u2013\u2014"), True
+    return headline, False
 
 
 def week_ending(feeders: List[Feeder]) -> datetime.date:
@@ -485,6 +513,10 @@ async def run(kind_name: str, dry_run: bool = False, preview: bool = False) -> R
         logger.exception("%s generation failed", kind.label)
         report.failed.append(f"generation failed, queue untouched: {e}")
         return report
+
+    draft.headline, trimmed = strip_headline_date(draft.headline)
+    if trimmed:
+        logger.info("Trimmed the date clause from the headline: %s", draft.headline)
 
     pairs, missed, unknown = reconcile(draft, feeders)
     if not pairs:
