@@ -30,7 +30,16 @@ COA_CITIES = {
 MONTHS = ["Jan.", "Feb.", "March", "April", "May", "June",
           "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec."]
 
-CAPTION_LINK_LINE = "Full case analysis: link in bio."
+# The caption carries the real URL. Instagram does not make it clickable, but
+# it can be copied, and it is the only link that can differ per post: the one
+# in the bio is a single link for the whole account.
+CAPTION_LINK_LABEL = "Full case analysis:"
+SITE_URL = "https://www.thomasjdaley.com"
+SLIDE_LINK_LINE = "Link in the description"
+
+
+def caption_link_line(link: str = "") -> str:
+    return f"{CAPTION_LINK_LABEL} {link.strip() or SITE_URL}"
 CAPTION_DISCLAIMER = "General information only, not legal advice."
 SLIDE_DISCLAIMER = ("General information only, not legal advice. Reading this post does not "
                     "create an attorney–client relationship. Every case turns on its own facts.")
@@ -81,9 +90,10 @@ def citation_line(opinion: CourtOpinionInDB) -> str:
     return " · ".join(parts)
 
 
-def assemble_caption(draft: InstagramDraft) -> str:
+def assemble_caption(draft: InstagramDraft, link: str = "") -> str:
     tags = list(dict.fromkeys([REQUIRED_HASHTAG] + draft.hashtags))  # dedupe, keep order
-    caption = "\n\n".join([draft.caption_body.strip(), CAPTION_LINK_LINE, CAPTION_DISCLAIMER, " ".join(tags)])
+    caption = "\n\n".join([draft.caption_body.strip(), caption_link_line(link),
+                           CAPTION_DISCLAIMER, " ".join(tags)])
     return caption[:2200]
 
 
@@ -96,12 +106,15 @@ def alt_texts(c: CarouselContent) -> list[str]:
         f"Slide 2 of 5. The question: {c.issue}",
         f"Slide 3 of 5. What the court held: {c.holding}",
         f"Slide 4 of 5. Why it matters. Practice pointers: {points}",
-        f"Slide 5 of 5. Read the full case analysis, link in bio, thomasjdaley.com. {SLIDE_DISCLAIMER}",
+        f"Slide 5 of 5. Read the full case analysis; the link is in the description. {SLIDE_DISCLAIMER}",
     ]
 
 
-async def build_carousel(opinion: CourtOpinionInDB) -> CarouselContent:
-    """Run the agent on one opinion and return render-ready content."""
+async def build_carousel(opinion: CourtOpinionInDB, link: str = "") -> CarouselContent:
+    """Run the agent on one opinion and return render-ready content.
+
+    `link` is the published post's own URL, which goes in the caption.
+    """
     if not opinion.blog_post:
         raise ValueError(f"court_opinion {opinion.id} has no blog_post to draw from")
 
@@ -125,7 +138,7 @@ async def build_carousel(opinion: CourtOpinionInDB) -> CarouselContent:
         issue=draft.issue,
         holding=draft.holding,
         takeaways=draft.takeaways,
-        caption=assemble_caption(draft),
+        caption=assemble_caption(draft, link),
     )
     content.alt_texts = alt_texts(content)
     return content

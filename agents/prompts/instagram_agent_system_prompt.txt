@@ -55,7 +55,8 @@ FIELDS
   slide hook). Then 2-3 short paragraphs: what happened, what the court held, why
   it matters. At most one emoji in the whole caption, or none. Name the case once
   in italics-free plain text. Do NOT include URLs (Instagram captions are not
-  clickable), "link in bio," a disclaimer, or hashtags. Those are added for you.
+  clickable), "link in the description," a disclaimer, or hashtags. Those are
+  added for you.
 - hashtags: 3 to 5 hashtags, each "#" followed by letters/digits only (no spaces,
   no punctuation). Always include #TexasFamilyLaw. Every other tag must describe
   what THIS case is actually about. Do not add #ChildCustody or #Custody unless the

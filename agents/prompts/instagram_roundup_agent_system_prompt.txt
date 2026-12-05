@@ -64,8 +64,8 @@ FIELDS
 - caption_body: 400-900 characters. Open with a one-line hook. Then 2-3 short
   paragraphs covering what ties the cases together and the two or three points that
   matter most. At most one emoji in the whole caption, or none. Do NOT include
-  URLs (Instagram captions are not clickable), "link in bio," a disclaimer, or
-  hashtags. Those are added for you.
+  URLs (Instagram captions are not clickable), "link in the description," a
+  disclaimer, or hashtags. Those are added for you.
 - hashtags: 3 to 5 hashtags, each "#" followed by letters/digits only (no spaces,
   no punctuation). Always include #TexasFamilyLaw. Every other tag must describe
   something actually in these cases.

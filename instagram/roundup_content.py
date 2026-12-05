@@ -15,7 +15,7 @@ from agents.instagram_roundup_agent import (
     InstagramRoundupDraft, get_instagram_roundup_agent, user_prompt,
 )
 from instagram.content import (
-    CAPTION_DISCLAIMER, CAPTION_LINK_LINE, REQUIRED_HASHTAG, SLIDE_DISCLAIMER,
+    CAPTION_DISCLAIMER, REQUIRED_HASHTAG, SLIDE_DISCLAIMER, caption_link_line,
 )
 from social.roundup import RoundupEntry, parse
 from social.source import SourcePost
@@ -81,9 +81,9 @@ class RoundupCarousel(BaseModel):
         return "Every decision analyzed in the full roundup"
 
 
-def assemble_caption(draft: InstagramRoundupDraft) -> str:
+def assemble_caption(draft: InstagramRoundupDraft, link: str = "") -> str:
     tags = list(dict.fromkeys([REQUIRED_HASHTAG] + draft.hashtags))
-    caption = "\n\n".join([draft.caption_body.strip(), CAPTION_LINK_LINE,
+    caption = "\n\n".join([draft.caption_body.strip(), caption_link_line(link),
                            CAPTION_DISCLAIMER, " ".join(tags)])
     return caption[:2200]
 
@@ -96,8 +96,8 @@ def alt_texts(c: RoundupCarousel) -> List[str]:
     for i, slide in enumerate(c.featured, start=2):
         out.append(f"Slide {i} of {total}. Case {slide.number}: {slide.topic_label}. "
                    f"{slide.case_name}, {slide.citation_line}. {slide.takeaway}")
-    out.append(f"Slide {total} of {total}. {c.more_note}. Read the full roundup, link in bio, "
-               f"thomasjdaley.com. {SLIDE_DISCLAIMER}")
+    out.append(f"Slide {total} of {total}. {c.more_note}. Read the full roundup; the link "
+               f"is in the description. {SLIDE_DISCLAIMER}")
     return out
 
 
@@ -165,7 +165,7 @@ async def build_roundup_carousel(src: SourcePost,
         case_count=len(entries),
         variant="scotx" if src.kind == "scotx_synopsis" else "weekly",
         featured=featured,
-        caption=assemble_caption(draft),
+        caption=assemble_caption(draft, src.link),
     )
     content.alt_texts = alt_texts(content)
     return content

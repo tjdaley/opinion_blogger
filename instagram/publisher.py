@@ -119,7 +119,7 @@ def candidates(ok_id: int, done_id: Optional[int], failed_id: Optional[int]) -> 
 
 async def _publish_one(post: dict, opinion: CourtOpinionInDB) -> str:
     """Publish one carousel; returns the permalink (or media id). Raises on failure."""
-    content = await build_carousel(opinion)
+    content = await build_carousel(opinion, post.get("link", ""))
     prefix = storage.new_prefix(opinion.case_key or str(opinion.id))
     with tempfile.TemporaryDirectory() as tmp:
         slides = await render_slides(content, Path(tmp))
