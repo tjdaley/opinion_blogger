@@ -1,4 +1,6 @@
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Optional
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from uuid import uuid4
@@ -16,32 +18,97 @@ BASE_URL = settings.coa_base_url
 COA_LIST = [f"coa{i:02d}" for i in range(1, 15)]
 LOOKBACK_DAYS = settings.coa_lookback_days
 
-async def _process_date_links(soup: BeautifulSoup, coa: str, label: str):
-    """Find date links in the docket-dates grid and process ones inside the lookback window."""
-    all_tables = soup.find_all('table', id=True)
-    logger.debug("(%s) Found %d tables with IDs: %s", label, len(all_tables), [t.get('id') for t in all_tables])
 
-    date_table = soup.find('table', id=lambda x: x and x.endswith('grdDocketDates_ctl00'))  # type: ignore
+@dataclass
+class CoaHealth:
+    """Per-run health of the COA scrape, so a site change cannot fail silently.
+
+    In early December 2026 txcourts rebuilt search.txcourts.gov off Telerik
+    RadGrid onto plain ASP.NET GridViews, changing every table id this parser
+    keyed on. The scrape returned zero opinions for eight days and said nothing
+    louder than a log warning. These counters exist so the operator is told.
+    """
+    courts_checked: int = 0
+    date_grid_found: list[str] = field(default_factory=list)
+    date_grid_missing: list[str] = field(default_factory=list)
+    unreachable: list[str] = field(default_factory=list)
+    docket_grid_missing: list[str] = field(default_factory=list)
+    dockets_processed: int = 0
+    cases_inserted: int = 0
+
+    @property
+    def blind(self) -> bool:
+        """True when not one court yielded a parseable date grid."""
+        return self.courts_checked > 0 and not self.date_grid_found
+
+    @property
+    def degraded(self) -> bool:
+        """True when any court failed, even if others came through."""
+        return bool(self.date_grid_missing or self.docket_grid_missing or self.unreachable)
+
+    def summary(self) -> str:
+        return (f"COA grids {len(self.date_grid_found)}/{self.courts_checked}, "
+                f"dockets {self.dockets_processed}, new cases {self.cases_inserted}")
+
+
+def _find_grid(soup, name: str):
+    """Locate an ASP.NET grid by control name, tolerating both site generations.
+
+    The current site renders a plain GridView whose id ends with the control
+    name. The pre-December-2026 Telerik RadGrid nested the real table one level
+    down under a '_ctl00' suffix. Try the modern shape first.
+    """
+    for suffix in (name, name + "_ctl00"):
+        table = soup.find("table", id=lambda x, s=suffix: bool(x) and x.endswith(s))
+        if table:
+            return table
+    return None
+
+
+def _data_rows(table):
+    """Return the grid's own rows, excluding those of nested control tables.
+
+    GridView rows carry no CSS class (the old RadGrid marked them rgRow /
+    rgAltRow), so rows are found structurally instead. Each row nests a judges
+    dropdown container table, whose rows and cells must not be mistaken for the
+    grid's own.
+    """
+    body = table.find("tbody", recursive=False) or table
+    rows = body.find_all("tr", recursive=False)
+    return rows or table.find_all("tr")
+
+
+async def _process_date_links(soup: BeautifulSoup, coa: str, label: str, health: "CoaHealth") -> bool:
+    """Process docket dates inside the lookback window.
+
+    Returns True when the date grid itself parsed, whether or not any of its
+    dates were recent. False means the markup did not match -- a defect, not a
+    quiet week.
+    """
+    date_table = _find_grid(soup, 'grdDocketDates')
     if not date_table:
-        logger.warning("(%s) Date table not found for %s.", label, coa)
-        return
+        logger.error("(%s) Date grid not found for %s; the page markup may have changed.", label, coa)
+        logger.error("(%s) Tables present: %s", label,
+                     [t.get('id') for t in soup.find_all('table', id=True)])
+        return False
 
     links = date_table.find_all('a', href=lambda x: x and "FullDate=" in x)  # type: ignore
     if not links:
         logger.warning("(%s) No navigable date links found for %s.", label, coa)
-        return
+        return True
 
     for link in links:  # type: ignore
         date_text = link.get_text(strip=True)  # type: ignore
         if not date_text:
             continue
-        logger.info("--- (%s) Processing Date: %s ---", label, date_text)  # type: ignore
         if is_recent(date_text):  # type: ignore
             docket_url = urljoin(BASE_URL, link['href'])  # type: ignore
-            logger.info("Found recent date %s. Processing docket page: %s", date_text, docket_url)  # type: ignore
-            await process_docket_page(coa, docket_url, date_text)  # type: ignore
+            logger.info("(%s) %s: processing docket for %s (%s)", label, coa, date_text, docket_url)
+            health.dockets_processed += 1
+            await process_docket_page(coa, docket_url, date_text, health)  # type: ignore
         else:
-            logger.info("Skipping date %s as it is outside the lookback window.", date_text)  # type: ignore
+            logger.debug("(%s) Skipping %s: outside the %d-day lookback.", label, date_text, LOOKBACK_DAYS)
+    return True
 
 
 def is_recent(date_str: str) -> bool:
@@ -52,10 +119,12 @@ def is_recent(date_str: str) -> bool:
     except ValueError:
         return False
 
-async def scrape_coa_opinions():
+async def scrape_coa_opinions() -> CoaHealth:
     """Iterates through all 14 COAs and processes recent releases."""
     logger.info("Starting COA scraper bot")
+    health = CoaHealth()
     for coa in COA_LIST:
+        health.courts_checked += 1
         index_url = f"{BASE_URL}DocketSrch.aspx?coa={coa}"
         logger.info("Checking court: %s at %s", coa.upper(), index_url)
 
@@ -92,11 +161,15 @@ async def scrape_coa_opinions():
             if not viewstate:
                 logger.error("Could not find __VIEWSTATE for %s. Response may be redirecting or malformed.", coa)
                 logger.debug("First 500 chars of response: %s", resp.text[:500])
+                health.unreachable.append(coa)
                 continue
 
             # The initial GET already returns the current-quarter docket dates
             # (the site's ddlQuarter defaults to the current quarter), so parse it directly.
-            await _process_date_links(initial_soup, coa, label="current quarter")
+            if await _process_date_links(initial_soup, coa, label="current quarter", health=health):
+                health.date_grid_found.append(coa)
+            else:
+                health.date_grid_missing.append(coa)
 
             # If the lookback window crosses into the previous quarter, fetch that too via POST.
             now = datetime.now()
@@ -125,12 +198,19 @@ async def scrape_coa_opinions():
                 with open(f"debug_{coa}_post.html", "w", encoding="utf-8") as f:
                     f.write(resp.text)
                 prev_soup = BeautifulSoup(resp.text, 'html.parser')
-                await _process_date_links(prev_soup, coa, label=prev_q_label)
+                await _process_date_links(prev_soup, coa, label=prev_q_label, health=health)
 
         except Exception as e:
             logger.error("Error reaching index for %s: %s", coa, e)
+            health.unreachable.append(coa)
 
-async def process_docket_page(coa_id: str, url: str, release_date: str):
+    logger.info("COA scrape complete: %s", health.summary())
+    if health.blind:
+        logger.error("COA scrape parsed no date grid at any of %d courts.", health.courts_checked)
+    return health
+
+async def process_docket_page(coa_id: str, url: str, release_date: str,
+                              health: Optional[CoaHealth] = None):
     """Scrapes both Civil and Criminal tables for a specific date."""
     logger.info("Processing Docket: %s for %s (%s)", release_date, coa_id.upper(), url)
     try:
@@ -147,19 +227,19 @@ async def process_docket_page(coa_id: str, url: str, release_date: str):
         resp = http.get(url, headers=headers, timeout=20)
         soup = BeautifulSoup(resp.text, 'html.parser')
 
-        # Target both 'Civil Causes Decided' and 'Criminal Causes Decided' tables
-        # Based on HTML, these use RadGrid formatting with specific suffixes
-        table_ids = ['grdDocket_ctl00', 'grdDocket2_ctl00']
-
-        for suffix in table_ids:
-            table = soup.find('table', id=lambda x: x and x.endswith(suffix))  # type: ignore
+        # 'Civil Causes Decided' (grdDocket) and 'Criminal Causes Decided'
+        # (grdDocket2). The sibling grdOrders1 / grdOrders2 grids on the same
+        # page list orders rather than decided causes, so they are skipped.
+        for grid in ('grdDocket', 'grdDocket2'):
+            table = _find_grid(soup, grid)
             if not table:
-                logger.warning("Table with suffix %s not found on page. Skipping.", suffix)
+                logger.error("Docket grid %s not found at %s; the markup may have changed.", grid, url)
+                if health is not None:
+                    health.docket_grid_missing.append(f"{coa_id} {release_date} {grid}")
                 continue
 
-            rows = table.find_all('tr', class_=['rgRow', 'rgAltRow'])
-            for row in rows:
-                tds = row.find_all('td')
+            for row in _data_rows(table):
+                tds = row.find_all('td', recursive=False)
                 if len(tds) < 4: continue
 
                 # --- METADATA EXTRACTION ---
@@ -217,7 +297,10 @@ async def process_docket_page(coa_id: str, url: str, release_date: str):
 
                 try:
                     opinion_tracking_repo.insert(opinion.model_dump(mode="json"))
-                    logger.info("Scraped %s Case %s: %s", "Criminal" if "2" in suffix else "Civil", case_num, case_name)
+                    logger.info("Scraped %s Case %s: %s",
+                                "Criminal" if grid.endswith("2") else "Civil", case_num, case_name)
+                    if health is not None:
+                        health.cases_inserted += 1
                 except Exception as e:
                     logger.error("Error inserting opinion for case %s: %s", case_num, e)
 

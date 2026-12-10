@@ -28,8 +28,13 @@ from util.settings import settings
 logger = LoggerFactory.create_logger(__name__)
 
 
-async def cmd_scrape(target: str = "all"):
-    """Run scraper(s) based on target."""
+async def cmd_scrape(target: str = "all") -> Any:
+    """Run scraper(s) based on target.
+
+    Returns the COA scrape's health record when the COA scraper ran, else None,
+    so callers can report a markup break instead of letting it pass for a quiet
+    week on the courts' part.
+    """
     if target in ("all", "scotx"):
         from txcourts_scotx_scraper import scrape_tx_courts
         logger.info("Running SCOTX scraper")
@@ -38,7 +43,46 @@ async def cmd_scrape(target: str = "all"):
     if target in ("all", "coa"):
         from tx_coa_scraper import scrape_coa_opinions
         logger.info("Running COA scraper")
-        await scrape_coa_opinions()
+        return await scrape_coa_opinions()
+    return None
+
+
+def coa_alert_detail(health: Any) -> str:
+    """Render a COA health record as alert detail, or "" when nothing is wrong.
+
+    Lines are shaped for a `diff` code block: a leading "-" marks a failure
+    (red wherever the client highlights code) and a leading "+" marks what
+    still worked, so the extent of the breakage reads at a glance.
+    """
+    if health is None or not health.degraded:
+        return ""
+    lines: list[str] = []
+    if health.date_grid_missing:
+        lines.append("- date grid unreadable at {} court(s): {}".format(
+            len(health.date_grid_missing), ", ".join(health.date_grid_missing)))
+    if health.unreachable:
+        lines.append("- unreachable: " + ", ".join(health.unreachable))
+    if health.docket_grid_missing:
+        shown = health.docket_grid_missing[:6]
+        more = len(health.docket_grid_missing) - len(shown)
+        lines.append("- docket grid unreadable on {} page(s): {}{}".format(
+            len(health.docket_grid_missing), "; ".join(shown),
+            " (+{} more)".format(more) if more else ""))
+    if health.date_grid_found:
+        lines.append("+ still parsing: " + ", ".join(health.date_grid_found))
+    lines.append("  " + health.summary())
+    lines.append("  check table ids at " + settings.coa_base_url + "DocketSrch.aspx?coa=coa14")
+    return "\n".join(lines)
+
+
+def report_coa_health(health: Any) -> None:
+    """Send the loud alert when the COA scrape came back damaged."""
+    detail = coa_alert_detail(health)
+    if not detail:
+        return
+    headline = ("COA SCRAPER BLIND - no court parsed" if health.blind
+                else "COA SCRAPER DEGRADED")
+    notifier.alert(headline, detail)
 
 async def cmd_classify():
     """Classify pending-analysis opinions (family-law check + metadata extraction)."""
@@ -241,8 +285,9 @@ async def publish_scheduled_channels() -> list[str]:
 
 async def cmd_all():
     """Run the full pipeline: scrape -> classify -> analyze -> upload -> promote -> social."""
+    coa_health = None
     try:
-        await cmd_scrape("all")
+        coa_health = await cmd_scrape("all")
         await cmd_classify()
         await cmd_analyze()
         await cmd_seo_titles()
@@ -254,7 +299,11 @@ async def cmd_all():
         raise
 
     social_lines = await publish_scheduled_channels()
-    notifier.reply("\n".join([f"Pipeline done. {notifier.status_summary()}"] + social_lines))
+    scrape_line = [coa_health.summary()] if coa_health is not None else []
+    notifier.reply("\n".join(
+        [f"Pipeline done. {notifier.status_summary()}"] + scrape_line + social_lines))
+    # Sent after the status message so the alert is the last thing on screen.
+    report_coa_health(coa_health)
 
 
 def main():
@@ -335,7 +384,7 @@ def main():
     command = args.command or "all"
 
     if command == "scrape":
-        asyncio.run(cmd_scrape(args.target))
+        report_coa_health(asyncio.run(cmd_scrape(args.target)))
     elif command == "classify":
         asyncio.run(cmd_classify())
     elif command == "analyze":
