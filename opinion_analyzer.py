@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 import os
 from typing import List, Union
-from core import get_pdf_text, opinion_text, OPINION_LOCAL_PATH, POSTS_LOCAL_PATH, BROWSER_HEADERS, http
+from core import opinion_pdf_text, POSTS_LOCAL_PATH
 from agents.q_and_a_agent import get_q_and_a_agent, user_prompt as q_and_a_user_prompt, QandA
 from agents.blog_post_agent import get_blog_post_agent, user_prompt as blog_post_user_prompt
 from agents.case_name_agent import get_case_name_agent, user_prompt as case_name_user_prompt
@@ -20,7 +20,7 @@ logger = LoggerFactory.create_logger(__name__, loglevel="DEBUG")
 # caps did, and those caps clipped 3.2% of opinions -- the longest and most
 # reasoned, which are the ones worth publishing.
 
-def opinion_text_from_court_opinion(case_key: str, page_limit: int) -> Union[str, None]:
+async def opinion_text_from_court_opinion(case_key: str, page_limit: int) -> Union[str, None]:
     """
     Retrieves the opinion text for a given CourtOpinionInDB entry by finding the corresponding OpinionTrackingInDB and extracting the text.
     :param case_key: The case key of the opinion
@@ -29,7 +29,9 @@ def opinion_text_from_court_opinion(case_key: str, page_limit: int) -> Union[str
     :return: The extracted opinion text or None if it cannot be retrieved
     """
     tracked_opinion = opinion_tracking_repo.select_one(condition={"case_key": case_key})
-    return opinion_text(tracked_opinion, page_limit=page_limit) if tracked_opinion else None
+    if not tracked_opinion:
+        return None
+    return await opinion_pdf_text(tracked_opinion, page_limit=page_limit)
 
 async def make_case_name(case_key: Union[str, None]) -> Union[str, None]:
     """
@@ -44,7 +46,7 @@ async def make_case_name(case_key: Union[str, None]) -> Union[str, None]:
         logger.warning("No case key provided, cannot generate case name.")
         return None
     try:
-        text = opinion_text_from_court_opinion(case_key, 1)  # Get just the first page for case name generation
+        text = await opinion_text_from_court_opinion(case_key, 1)  # Get just the first page for case name generation
         if not text:
             logger.warning("No opinion text found for case %s, skipping case name correction.", case_key)
             return None
@@ -92,66 +94,11 @@ async def correct_case_name_for_opinions():
             opinion_tracking_repo.update(tracked_opinion.id, tracked_opinion.model_dump(mode="json"))
     logger.info("Completed case name correction for tracked opinions.")
 
-async def get_opinion_pdf_path(opinion: OpinionTrackingInDB) -> Union[str, None]:
-    """
-    Returns the local path to the opinion PDF, downloading it from the web only
-    if it isn't already cached at OPINION_LOCAL_PATH/<case_number>.pdf.
-
-    :param opinion: The OpinionTrackingInDB entry containing case information
-    :return: The local file path of the PDF or None if it could not be obtained
-    """
-    local_path = os.path.join(OPINION_LOCAL_PATH, f"{opinion.case_number}.pdf")
-    if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
-        logger.info("Using cached PDF for case %s at %s", opinion.case_number, local_path)
-        return local_path
-
-    if not opinion.opinion_link:
-        logger.warning("No opinion link for case %s, cannot download PDF.", opinion.case_number)
-        return None
-    try:
-        response = http.get(opinion.opinion_link, headers=BROWSER_HEADERS, timeout=30)
-        response.raise_for_status()
-        with open(local_path, 'wb') as f:
-            f.write(response.content)
-        logger.info("Downloaded PDF for case %s to %s", opinion.case_number, local_path)
-        return local_path
-    except Exception as e:
-        logger.error("Error downloading PDF for case %s: %s", opinion.case_number, e)
-        logger.exception(e)
-        return None
-
-async def full_opinion_text(opinion: OpinionTrackingInDB) -> str:
-    """Return the complete opinion text for analysis, fetching the PDF if needed.
-
-    Always resolves through the PDF -- cached locally or downloaded on demand --
-    and never through the opinion_text column. That column is a triage artifact
-    holding only the first TRIAGE_PAGE_LIMIT pages: enough to classify a case,
-    nowhere near enough to analyse one. Returns "" when no usable PDF can be
-    had, so the caller skips the case rather than drafting from a fragment.
-    """
-    local_path = await get_opinion_pdf_path(opinion)
-    if not local_path:
-        logger.error(
-            "No PDF available for case %s; skipping rather than analysing the "
-            "%d-character triage cache.",
-            opinion.case_number, len(opinion.opinion_text or "")
-        )
-        return ""
-
-    text = get_pdf_text(local_path)
-    if not text:
-        logger.error(
-            "PDF for case %s produced no text (corrupt, or a scan with no text layer?).",
-            opinion.case_number
-        )
-    return text
-
-
 async def _process_single_q_and_a(opinion: OpinionTrackingInDB, semaphore: asyncio.Semaphore):
     """Process Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
         logger.info("Generating Q&A for case %s: %s", opinion.case_number, opinion.case_name)
-        text = await full_opinion_text(opinion)
+        text = await opinion_pdf_text(opinion)
 
         if not text:
             logger.warning("No opinion text available for case %s, skipping Q&A generation.", opinion.id)
@@ -299,7 +246,7 @@ async def generate_blog_post(case_data: OpinionTrackingInDB, opinion_text: str) 
 async def _process_single_blog_post(row: OpinionTrackingInDB, semaphore: asyncio.Semaphore) -> bool:
     """Process blog post and Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
-        _text = await full_opinion_text(row)
+        _text = await opinion_pdf_text(row)
         if not _text:
             logger.warning("Skipping case %s due to missing opinion text.", row.case_number)
             return False

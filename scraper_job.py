@@ -91,6 +91,32 @@ def oversize_summary() -> str:
     return f"oversize documents {len(oversize_reads)}" if oversize_reads else ""
 
 
+def missing_pdf_summary() -> str:
+    """One status-line token when a case reached analysis with no PDF, else ""."""
+    from core import missing_pdf_cases
+    return f"skipped for no PDF {len(missing_pdf_cases)}" if missing_pdf_cases else ""
+
+
+def report_missing_pdfs() -> None:
+    """Shout when a family-law opinion was skipped for want of a readable PDF.
+
+    Each of these is a case that cleared classification and then quietly failed
+    to become a blog post. The draft is recoverable -- the row keeps its status
+    and comes round again -- but only if somebody knows to look.
+    """
+    from core import missing_pdf_cases
+    if not missing_pdf_cases:
+        return
+    shown = missing_pdf_cases[:10]
+    more = len(missing_pdf_cases) - len(shown)
+    lines = ["- " + s for s in shown]
+    if more:
+        lines.append(f"  (+{more} more)")
+    lines.append("  these cleared classification but produced no blog post")
+    lines.append("  check the opinion link on each; the court may have pulled the PDF")
+    notifier.alert(f"NO OPINION PDF x{len(missing_pdf_cases)}", "\n".join(lines))
+
+
 def report_oversize_reads() -> None:
     """Shout when a PDF came back too large to be an opinion.
 
@@ -326,14 +352,15 @@ async def cmd_all():
 
     social_lines = await publish_scheduled_channels()
     scrape_line = [coa_health.summary()] if coa_health is not None else []
-    oversize = oversize_summary()
-    if oversize:
-        scrape_line.append(oversize)
+    for token in (oversize_summary(), missing_pdf_summary()):
+        if token:
+            scrape_line.append(token)
     notifier.reply("\n".join(
         [f"Pipeline done. {notifier.status_summary()}"] + scrape_line + social_lines))
     # Sent after the status message so the alerts are the last thing on screen.
     report_coa_health(coa_health)
     report_oversize_reads()
+    report_missing_pdfs()
 
 
 def main():

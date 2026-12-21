@@ -45,6 +45,11 @@ OVERSIZE_CHARS = 1_500_000
 # Appended to by get_pdf_text, read by the pipeline's end-of-run report.
 oversize_reads: List[str] = []
 
+# Cases that reached analysis with no obtainable PDF. Each one is a family-law
+# opinion that silently never becomes a blog post, so the run reports them
+# rather than leaving the evidence in the log.
+missing_pdf_cases: List[str] = []
+
 # --- BROWSER HEADERS ---
 # Shared Chrome 143 headers to bypass bot detection (e.g. Azure Application Gateway)
 BROWSER_HEADERS = {
@@ -202,36 +207,84 @@ async def analyze_with_full_text(
         has_substance=case_info.has_substance
     )
 
-def opinion_text(row: OpinionTrackingInDB, page_limit: Optional[int] = None,
-                 max_chars: Optional[int] = None) -> str:
+async def get_opinion_pdf_path(opinion: OpinionTrackingInDB) -> Optional[str]:
     """
-    Retrieves the opinion text for a given case row. Tries to read from local PDF first;
-    if not available, tries to find the opinion text in the database. If neither is available,
-    returns an empty string.
+    Returns the local path to the opinion PDF, downloading it from the web only
+    if it isn't already cached at OPINION_LOCAL_PATH/<case_number>.pdf.
+
+    :param opinion: The OpinionTrackingInDB entry containing case information
+    :return: The local file path of the PDF or None if it could not be obtained
+    """
+    local_path = os.path.join(OPINION_LOCAL_PATH, f"{opinion.case_number}.pdf")
+    if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
+        logger.info("Using cached PDF for case %s at %s", opinion.case_number, local_path)
+        return local_path
+
+    if not opinion.opinion_link:
+        logger.warning("No opinion link for case %s, cannot download PDF.", opinion.case_number)
+        return None
+    try:
+        response = http.get(opinion.opinion_link, headers=BROWSER_HEADERS, timeout=30)
+        response.raise_for_status()
+        with open(local_path, 'wb') as f:
+            f.write(response.content)
+        logger.info("Downloaded PDF for case %s to %s", opinion.case_number, local_path)
+        return local_path
+    except Exception as e:
+        logger.error("Error downloading PDF for case %s: %s", opinion.case_number, e)
+        logger.exception(e)
+        return None
+
+
+async def opinion_pdf_text(opinion: OpinionTrackingInDB,
+                           page_limit: Optional[int] = None,
+                           max_chars: Optional[int] = None) -> str:
+    """
+    Returns the opinion's text, read from its PDF.
+
+    The PDF is the only source. The opinion_text column is deliberately not
+    consulted: it holds the triage read -- the first TRIAGE_PAGE_LIMIT pages,
+    enough to classify a case and nowhere near enough to analyse one -- and
+    quietly standing in for a missing PDF is how drafts came to announce that
+    "the supplied excerpt does not" reach the court's holding.
+
+    Returns "" when no usable PDF can be obtained, so the caller skips the case
+    rather than working from a fragment. Such cases are recorded in
+    missing_pdf_cases for the end-of-run report.
 
     Arguments:
-        row -- An instance of OpinionTrackingInDB representing a case
+        opinion -- the case row
         page_limit -- maximum pages to read; None (the default) reads every page
         max_chars -- hard character cap; None applies no cap
     Returns:
-        Extracted opinion text
+        Extracted opinion text, or "" if the PDF could not be read
     """
-    pdf_path = os.path.join(OPINION_LOCAL_PATH, f"{row.case_number}.pdf")
-    _text = get_pdf_text(pdf_path, page_limit=page_limit, max_chars=max_chars) if os.path.exists(pdf_path) else ""
-
-    if not _text and row.opinion_text:
-        # Fallback: the cached column was written by the scraper at the triage
-        # page limit, so it is materially shorter than a fresh read of the PDF.
-        # A non-empty column also hides a missing PDF from callers that only
-        # re-download when this returns nothing.
-        logger.warning(
-            "No local PDF for %s; falling back to the cached opinion_text column "
-            "(%d characters, scraped at the 5-page default).",
-            row.case_number, len(row.opinion_text)
+    local_path = await get_opinion_pdf_path(opinion)
+    if not local_path:
+        logger.error(
+            "No PDF available for case %s; skipping rather than analysing the "
+            "%d-character triage cache.",
+            opinion.case_number, len(opinion.opinion_text or "")
         )
-        _text = row.opinion_text
+        _record_missing_pdf(opinion, "no PDF")
+        return ""
 
-    return _text
+    text = get_pdf_text(local_path, page_limit=page_limit, max_chars=max_chars)
+    if not text:
+        logger.error(
+            "PDF for case %s produced no text (corrupt, or a scan with no text layer?).",
+            opinion.case_number
+        )
+        _record_missing_pdf(opinion, "PDF unreadable")
+    return text
+
+
+def _record_missing_pdf(opinion: OpinionTrackingInDB, reason: str) -> None:
+    """Note a case that reached analysis without usable opinion text."""
+    note = f"{opinion.case_number} ({opinion.court or '?'}) -- {reason}"
+    if note not in missing_pdf_cases:
+        missing_pdf_cases.append(note)
+
 
 async def review_non_family_cases():
     """
@@ -246,7 +299,15 @@ async def review_non_family_cases():
         case_name = row.headline
         # Full text: this decides whether a case becomes a blog post at all, and
         # a crossover family-law angle is usually buried in the analysis.
-        opinion_txt = opinion_text(row)
+        opinion_txt = await opinion_pdf_text(row)
+        if not opinion_txt:
+            # Leave the status alone so the case comes back round rather than
+            # being rejected on the strength of no evidence at all.
+            logger.warning(
+                "No opinion text for case %s; leaving it in pending-family-review.",
+                row.case_number
+            )
+            continue
 
         try:
             # We use the updated strategist prompt here
