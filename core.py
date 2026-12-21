@@ -21,7 +21,29 @@ OPINION_LOCAL_PATH = settings.opinion_local_path
 POSTS_LOCAL_PATH = settings.posts_local_path
 SCOTX_URL = settings.scotx_url
 MAX_OPINION_SIZE = settings.max_opinion_size
-MAX_BLOG_OPINION_SIZE = settings.max_blog_opinion_size
+
+# --- READ DEPTH ---
+# Reading the whole document is the default. Truncation has to be asked for,
+# because a call site that forgets a limit should cost tokens rather than
+# quietly hollow out the analysis. The blog path spent months reading the first
+# 5 pages, then the first 40, of opinions whose reasoning sits in the last
+# third: in a 62-page termination opinion the Standard of Review heading fell
+# on page 39 and the 40-page window stopped one page into it.
+#
+# TRIAGE_PAGE_LIMIT is the cheap read: enough to tell family law from not and
+# to pull the caption data, used on every opinion scraped including the ~40%
+# that are rejected outright.
+TRIAGE_PAGE_LIMIT = 5
+
+# Ten times the largest opinion yet observed (82 pages / 155,244 characters
+# across 2,606 stored PDFs). Nothing this size is an opinion: it is a wrong
+# link, a clerk's record, or OCR noise. This exists to notice, not to trim --
+# nothing is truncated on account of it.
+OVERSIZE_PAGES = 400
+OVERSIZE_CHARS = 1_500_000
+
+# Appended to by get_pdf_text, read by the pipeline's end-of-run report.
+oversize_reads: List[str] = []
 
 # --- BROWSER HEADERS ---
 # Shared Chrome 143 headers to bypass bot detection (e.g. Azure Application Gateway)
@@ -66,44 +88,58 @@ def ensure_directories():
         if not os.path.exists(path):
             os.makedirs(path)
 
-def get_pdf_text(filepath: str, page_limit: int = 5, max_chars: int = MAX_OPINION_SIZE) -> str:
+def get_pdf_text(filepath: str, page_limit: Optional[int] = None,
+                 max_chars: Optional[int] = None) -> str:
     """
-    Extracts text from the PDF for AI analysis, subject to a page cap and a
-    character cap. Both caps are silent to the LLM, so anything dropped here is
-    simply invisible downstream -- hence the warnings when either one bites.
+    Extracts text from a PDF.
+
+    Reads the entire document by default. Callers that only need a cheap look
+    -- classification and triage -- pass page_limit=TRIAGE_PAGE_LIMIT
+    explicitly. Anything doing real analysis should take the whole thing: the
+    court's reasoning and disposition are at the end, so a front-truncated
+    opinion loses precisely the part worth writing about.
 
     Arguments:
-        filepath -- path to the PDF file
-        page_limit -- maximum number of pages to read. The default of 5 is the
-                      scraping budget (enough to classify the case and pull the
-                      caption data); the blog/Q&A stage reads far more.
-        max_chars -- hard character cap. Defaults to MAX_OPINION_SIZE, the
-                     scraping budget; the blog/Q&A stage passes
-                     MAX_BLOG_OPINION_SIZE.
-
+        filepath -- path to the PDF
+        page_limit -- maximum pages to read; None reads every page
+        max_chars -- hard character cap; None applies no cap
     Returns:
-        Extracted text from the PDF, truncated to max_chars
+        Extracted opinion text
     """
     text = ""
+    page_count = 0
     try:
         with fitz.open(filepath) as doc:
-            page_count = doc.page_count  # type: ignore
-            for page in doc[:page_limit]:
-                text += page.get_text()  # type: ignore
-        if page_count > page_limit:
+            page_count = doc.page_count
+            for page in (doc if page_limit is None else doc[:page_limit]):
+                text += page.get_text()
+        if page_limit is not None and page_count > page_limit:
             logger.warning(
                 "Opinion %s is %d pages; read only the first %d.",
                 os.path.basename(filepath), page_count, page_limit
             )
     except Exception as e:
         logger.error("Error reading PDF %s: %s", filepath, e)
-    if len(text) > max_chars:
+
+    # Not an opinion. Say so loudly instead of feeding it to a model.
+    if page_count > OVERSIZE_PAGES or len(text) > OVERSIZE_CHARS:
+        note = f"{os.path.basename(filepath)} ({page_count} pages, {len(text):,} chars)"
+        logger.error(
+            "Oversize document %s exceeds the %d-page / %d-character tripwire; "
+            "this is unlikely to be an opinion -- check the source link.",
+            note, OVERSIZE_PAGES, OVERSIZE_CHARS
+        )
+        if note not in oversize_reads:
+            oversize_reads.append(note)
+
+    if max_chars is not None and len(text) > max_chars:
         logger.warning(
             "Opinion %s truncated for the LLM: kept %d of %d characters (cap %d).",
             os.path.basename(filepath), max_chars, len(text), max_chars
         )
-    return text[:max_chars]  # type: ignore
+        return text[:max_chars]
 
+    return text
 
 def format_opinion_date(opinion_date: Union[datetime.date, str, None]) -> str:
     """
@@ -166,8 +202,8 @@ async def analyze_with_full_text(
         has_substance=case_info.has_substance
     )
 
-def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5,
-                 max_chars: int = MAX_OPINION_SIZE) -> str:
+def opinion_text(row: OpinionTrackingInDB, page_limit: Optional[int] = None,
+                 max_chars: Optional[int] = None) -> str:
     """
     Retrieves the opinion text for a given case row. Tries to read from local PDF first;
     if not available, tries to find the opinion text in the database. If neither is available,
@@ -175,9 +211,8 @@ def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5,
 
     Arguments:
         row -- An instance of OpinionTrackingInDB representing a case
-        page_limit -- maximum number of pages to read (default 5 for scraping; the
-                      blog/Q&A stage reads far more)
-        max_chars -- hard character cap on the returned text
+        page_limit -- maximum pages to read; None (the default) reads every page
+        max_chars -- hard character cap; None applies no cap
     Returns:
         Extracted opinion text
     """
@@ -185,8 +220,10 @@ def opinion_text(row: OpinionTrackingInDB, page_limit: int = 5,
     _text = get_pdf_text(pdf_path, page_limit=page_limit, max_chars=max_chars) if os.path.exists(pdf_path) else ""
 
     if not _text and row.opinion_text:
-        # Fallback: the cached column was written by the scraper at the 5-page
-        # default, so it is materially shorter than a fresh read of the PDF.
+        # Fallback: the cached column was written by the scraper at the triage
+        # page limit, so it is materially shorter than a fresh read of the PDF.
+        # A non-empty column also hides a missing PDF from callers that only
+        # re-download when this returns nothing.
         logger.warning(
             "No local PDF for %s; falling back to the cached opinion_text column "
             "(%d characters, scraped at the 5-page default).",
@@ -207,6 +244,8 @@ async def review_non_family_cases():
 
     for row in records:
         case_name = row.headline
+        # Full text: this decides whether a case becomes a blog post at all, and
+        # a crossover family-law angle is usually buried in the analysis.
         opinion_txt = opinion_text(row)
 
         try:

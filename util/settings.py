@@ -19,12 +19,12 @@ class Settings(BaseSettings):
     google_sheet_name: str = "Texas Appellate Blog Tracker"
     json_keyfile: str = "attorney-bot-290510-ce9813b675da.json"
     # AI Parameters
-    # max_opinion_size: budget for the scraping/classification read (first few
-    # pages -- enough to classify the case and pull the caption data).
-    # max_blog_opinion_size: budget for the blog post and Q&A, which need the
-    # court's actual analysis and disposition, not just the front matter.
+    # max_opinion_size: character ceiling on the triage read only -- the first
+    # few pages taken at scrape time to classify the case and pull the caption
+    # data. Blog post and Q&A generation read the opinion in full and are not
+    # capped: the court's reasoning is at the end, so trimming the front of a
+    # long opinion removes exactly the part worth analysing.
     max_opinion_size: int = 12000
-    max_blog_opinion_size: int = 80000
 
     # Twilio Settings
     twilio_account_sid: str = ""

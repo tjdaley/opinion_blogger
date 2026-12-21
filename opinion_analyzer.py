@@ -3,7 +3,7 @@ from datetime import datetime
 import json
 import os
 from typing import List, Union
-from core import get_pdf_text, opinion_text, MAX_BLOG_OPINION_SIZE, OPINION_LOCAL_PATH, POSTS_LOCAL_PATH, BROWSER_HEADERS, http
+from core import get_pdf_text, opinion_text, OPINION_LOCAL_PATH, POSTS_LOCAL_PATH, BROWSER_HEADERS, http
 from agents.q_and_a_agent import get_q_and_a_agent, user_prompt as q_and_a_user_prompt, QandA
 from agents.blog_post_agent import get_blog_post_agent, user_prompt as blog_post_user_prompt
 from agents.case_name_agent import get_case_name_agent, user_prompt as case_name_user_prompt
@@ -14,17 +14,18 @@ from util.settings import settings
 
 logger = LoggerFactory.create_logger(__name__, loglevel="DEBUG")
 
-# Pages read from the PDF for blog post and Q&A generation. The long opinions are
-# the complex ones -- the ones worth the deepest analysis -- so this covers the
-# tail rather than the median. The character cap (MAX_BLOG_OPINION_SIZE) is the
-# real budget; this just stops a runaway record from being read at all.
-BLOG_PAGE_LIMIT = 40
+# Blog post and Q&A generation read the opinion in full. Across 2,606 stored
+# PDFs the median is 4 pages and the largest is 82; feeding every one of them
+# whole costs about 2.8% more input than the old 40-page / 80,000-character
+# caps did, and those caps clipped 3.2% of opinions -- the longest and most
+# reasoned, which are the ones worth publishing.
 
-def opinion_text_from_court_opinion(case_key: str, page_limit: int = 15) -> Union[str, None]:
+def opinion_text_from_court_opinion(case_key: str, page_limit: int) -> Union[str, None]:
     """
     Retrieves the opinion text for a given CourtOpinionInDB entry by finding the corresponding OpinionTrackingInDB and extracting the text.
     :param case_key: The case key of the opinion
-    :param page_limit: The maximum number of pages to read from the PDF (default is 15)
+    :param page_limit: Pages to read. Required on purpose -- callers here want a
+        deliberately shallow read, so the depth is theirs to state.
     :return: The extracted opinion text or None if it cannot be retrieved
     """
     tracked_opinion = opinion_tracking_repo.select_one(condition={"case_key": case_key})
@@ -123,13 +124,13 @@ async def _process_single_q_and_a(opinion: OpinionTrackingInDB, semaphore: async
     """Process Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
         logger.info("Generating Q&A for case %s: %s", opinion.case_number, opinion.case_name)
-        text = opinion_text(opinion, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
+        text = opinion_text(opinion)
 
         if not text:
             logger.info("No opinion text found for case %s, attempting to download PDF.", opinion.id)
             local_path = await get_opinion_pdf_path(opinion)
             if local_path:
-                text = get_pdf_text(local_path, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
+                text = get_pdf_text(local_path)
                 if text:
                     logger.debug("Added opinion text from PDF to database for case %s", opinion.case_number)
                     opinion.opinion_text = text  # Cache the text in the database for future use
@@ -281,7 +282,7 @@ async def generate_blog_post(case_data: OpinionTrackingInDB, opinion_text: str) 
 async def _process_single_blog_post(row: OpinionTrackingInDB, semaphore: asyncio.Semaphore) -> bool:
     """Process blog post and Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
-        _text = opinion_text(row, page_limit=BLOG_PAGE_LIMIT, max_chars=MAX_BLOG_OPINION_SIZE)
+        _text = opinion_text(row)
         if not _text:
             logger.warning("Skipping case %s due to missing opinion text.", row.case_number)
             return False

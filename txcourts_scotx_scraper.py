@@ -8,7 +8,7 @@ from uuid import uuid4
 from bs4 import BeautifulSoup, ResultSet
 from bs4.element import Tag
 
-from core import download_pdf, get_pdf_text, http
+from core import download_pdf, get_pdf_text, http, MAX_OPINION_SIZE, TRIAGE_PAGE_LIMIT
 from db.models.opinion_tracking import OpinionTracking
 from db.connection import opinion_tracking_repo
 from util.loggerfactory import LoggerFactory
@@ -100,7 +100,9 @@ async def scrape_tx_courts():
             pdf_path = download_pdf(pdf_url, case_num)  # type: ignore
             if not pdf_path: continue
 
-            full_text = get_pdf_text(pdf_path)
+            # Triage read; the blog stage re-reads the PDF in full.
+            full_text = get_pdf_text(pdf_path, page_limit=TRIAGE_PAGE_LIMIT,
+                                     max_chars=MAX_OPINION_SIZE)
 
             # Insert raw scraped row; classify_opinions picks it up next.
             opinion = OpinionTracking(

@@ -9,7 +9,7 @@ from uuid import uuid4
 from bs4 import BeautifulSoup
 from util.settings import settings
 
-from core import download_pdf, get_pdf_text, http
+from core import download_pdf, get_pdf_text, http, MAX_OPINION_SIZE, TRIAGE_PAGE_LIMIT
 from db.models.opinion_tracking import OpinionTracking
 from db.connection import opinion_tracking_repo
 from util.loggerfactory import LoggerFactory
@@ -63,7 +63,9 @@ async def run_scotx_bot():
         if not pdf_path: continue
 
         # 2. Extract Text (LLM classification is handled by classify_opinions stage)
-        opinion_text = get_pdf_text(pdf_path)
+        # Triage read; the blog stage re-reads the PDF in full.
+        opinion_text = get_pdf_text(pdf_path, page_limit=TRIAGE_PAGE_LIMIT,
+                                    max_chars=MAX_OPINION_SIZE)
 
         # 3. Save raw scraped row at status='pending-analysis'
         opinion = OpinionTracking(

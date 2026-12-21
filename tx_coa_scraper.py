@@ -5,7 +5,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from uuid import uuid4
 
-from core import download_pdf, get_pdf_text, http, BROWSER_HEADERS
+from core import download_pdf, get_pdf_text, http, BROWSER_HEADERS, MAX_OPINION_SIZE, TRIAGE_PAGE_LIMIT
 from db.models.opinion_tracking import OpinionTracking
 from db.connection import opinion_tracking_repo
 from util.loggerfactory import LoggerFactory
@@ -275,7 +275,10 @@ async def process_docket_page(coa_id: str, url: str, release_date: str,
                     logger.error("Failed to download PDF for case %s. URL: %s", case_num, pdf_url)
                     continue
 
-                opinion_text = get_pdf_text(pdf_path)
+                # Triage read: enough to classify and caption. The blog
+                # stage re-reads the PDF in full.
+                opinion_text = get_pdf_text(pdf_path, page_limit=TRIAGE_PAGE_LIMIT,
+                                            max_chars=MAX_OPINION_SIZE)
 
                 # --- DB INSERTION (status='pending-analysis' is picked up by classify_opinions) ---
                 opinion = OpinionTracking(

@@ -84,6 +84,32 @@ def report_coa_health(health: Any) -> None:
                 else "COA SCRAPER DEGRADED")
     notifier.alert(headline, detail)
 
+
+def oversize_summary() -> str:
+    """One status-line token when a read tripped the oversize guard, else ""."""
+    from core import oversize_reads
+    return f"oversize documents {len(oversize_reads)}" if oversize_reads else ""
+
+
+def report_oversize_reads() -> None:
+    """Shout when a PDF came back too large to be an opinion.
+
+    Nothing was truncated on its account -- the guard only notices. A document
+    past the tripwire is almost certainly a wrong link, a clerk's record or an
+    OCR failure, which is worth a look before the tokens are spent again.
+    """
+    from core import OVERSIZE_CHARS, OVERSIZE_PAGES, oversize_reads
+    if not oversize_reads:
+        return
+    shown = oversize_reads[:8]
+    more = len(oversize_reads) - len(shown)
+    lines = ["- " + s for s in shown]
+    if more:
+        lines.append(f"  (+{more} more)")
+    lines.append(f"  tripwire: over {OVERSIZE_PAGES} pages or {OVERSIZE_CHARS:,} characters")
+    lines.append("  nothing was truncated; check the source link on each")
+    notifier.alert(f"OVERSIZE DOCUMENT x{len(oversize_reads)}", "\n".join(lines))
+
 async def cmd_classify():
     """Classify pending-analysis opinions (family-law check + metadata extraction)."""
     from classify_opinions import classify_pending
@@ -300,10 +326,14 @@ async def cmd_all():
 
     social_lines = await publish_scheduled_channels()
     scrape_line = [coa_health.summary()] if coa_health is not None else []
+    oversize = oversize_summary()
+    if oversize:
+        scrape_line.append(oversize)
     notifier.reply("\n".join(
         [f"Pipeline done. {notifier.status_summary()}"] + scrape_line + social_lines))
-    # Sent after the status message so the alert is the last thing on screen.
+    # Sent after the status message so the alerts are the last thing on screen.
     report_coa_health(coa_health)
+    report_oversize_reads()
 
 
 def main():
