@@ -42,6 +42,16 @@ TRIAGE_PAGE_LIMIT = 5
 OVERSIZE_PAGES = 400
 OVERSIZE_CHARS = 1_500_000
 
+# SearchMedia.aspx sometimes answers with the Texas Judicial Branch site itself
+# rendered to PDF: navigation menus where an opinion should be. It opens as a
+# valid four-page PDF of plausible size, so neither the oversize guard nor any
+# length check notices, and a blog post gets written about nothing. Five of the
+# 2,686 stored PDFs are this document, each one a case whose MediaVersionID has
+# since gone dead.
+SITE_CHROME_MARKERS = (
+    "Skip to main content", "Click to expand submenu", "Texas Judicial\nBranch",
+)
+
 # Appended to by get_pdf_text, read by the pipeline's end-of-run report.
 oversize_reads: List[str] = []
 
@@ -276,7 +286,26 @@ async def opinion_pdf_text(opinion: OpinionTrackingInDB,
             opinion.case_number
         )
         _record_missing_pdf(opinion, "PDF unreadable")
+        return text
+
+    if is_site_chrome(text):
+        # The court's own navigation, not its opinion. Analysing this would
+        # produce a confident post about nothing, so refuse it outright: the
+        # case is reported as unreadable and skipped.
+        logger.error(
+            "PDF for case %s is the court website, not an opinion -- the media link "
+            "has probably gone dead. Refusing to analyse it.",
+            opinion.case_number
+        )
+        _record_missing_pdf(opinion, "site chrome, not an opinion")
+        return ""
+
     return text
+
+
+def is_site_chrome(text: str) -> bool:
+    """True when this text is the court website rather than an opinion."""
+    return sum(1 for m in SITE_CHROME_MARKERS if m in text) >= 2
 
 
 def _record_missing_pdf(opinion: OpinionTrackingInDB, reason: str) -> None:
