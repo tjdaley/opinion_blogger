@@ -217,6 +217,7 @@ marimo/_lsp/
 __marimo__/
 
 instagram_previews/
+draft_posts/
 instagram_token.json
 threads_token.json
 social_previews/
