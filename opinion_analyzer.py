@@ -120,21 +120,38 @@ async def get_opinion_pdf_path(opinion: OpinionTrackingInDB) -> Union[str, None]
         logger.exception(e)
         return None
 
+async def full_opinion_text(opinion: OpinionTrackingInDB) -> str:
+    """Return the complete opinion text for analysis, fetching the PDF if needed.
+
+    Always resolves through the PDF -- cached locally or downloaded on demand --
+    and never through the opinion_text column. That column is a triage artifact
+    holding only the first TRIAGE_PAGE_LIMIT pages: enough to classify a case,
+    nowhere near enough to analyse one. Returns "" when no usable PDF can be
+    had, so the caller skips the case rather than drafting from a fragment.
+    """
+    local_path = await get_opinion_pdf_path(opinion)
+    if not local_path:
+        logger.error(
+            "No PDF available for case %s; skipping rather than analysing the "
+            "%d-character triage cache.",
+            opinion.case_number, len(opinion.opinion_text or "")
+        )
+        return ""
+
+    text = get_pdf_text(local_path)
+    if not text:
+        logger.error(
+            "PDF for case %s produced no text (corrupt, or a scan with no text layer?).",
+            opinion.case_number
+        )
+    return text
+
+
 async def _process_single_q_and_a(opinion: OpinionTrackingInDB, semaphore: asyncio.Semaphore):
     """Process Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
         logger.info("Generating Q&A for case %s: %s", opinion.case_number, opinion.case_name)
-        text = opinion_text(opinion)
-
-        if not text:
-            logger.info("No opinion text found for case %s, attempting to download PDF.", opinion.id)
-            local_path = await get_opinion_pdf_path(opinion)
-            if local_path:
-                text = get_pdf_text(local_path)
-                if text:
-                    logger.debug("Added opinion text from PDF to database for case %s", opinion.case_number)
-                    opinion.opinion_text = text  # Cache the text in the database for future use
-                    opinion_tracking_repo.update(opinion.id, opinion.model_dump(mode="json"))
+        text = await full_opinion_text(opinion)
 
         if not text:
             logger.warning("No opinion text available for case %s, skipping Q&A generation.", opinion.id)
@@ -282,7 +299,7 @@ async def generate_blog_post(case_data: OpinionTrackingInDB, opinion_text: str) 
 async def _process_single_blog_post(row: OpinionTrackingInDB, semaphore: asyncio.Semaphore) -> bool:
     """Process blog post and Q&A generation for a single opinion, respecting concurrency limit."""
     async with semaphore:
-        _text = opinion_text(row)
+        _text = await full_opinion_text(row)
         if not _text:
             logger.warning("Skipping case %s due to missing opinion text.", row.case_number)
             return False
