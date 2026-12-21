@@ -23,17 +23,24 @@ revision. The opinion library page is a court_opinions row rendered at
 import argparse
 import asyncio
 import datetime
+import glob
 import json
 import os
 from typing import Any, Dict, List, Optional
 
 import fitz  # pyright: ignore[reportMissingTypeStubs]
+import markdown
 import requests
 from requests.auth import HTTPBasicAuth
 
-from core import POSTS_LOCAL_PATH, get_opinion_pdf_path, is_site_chrome
-from db.connection import court_opinion_repo, opinion_tracking_repo
+from agents.post_migration_agent import (get_migration_extraction_agent,
+                                         user_prompt as migration_user_prompt)
+from core import (POSTS_LOCAL_PATH, analyze_with_full_text, get_opinion_pdf_path,
+                  is_site_chrome, opinion_pdf_text)
+from db.connection import court_opinion_repo, legal_subject_repo, opinion_tracking_repo
+from opinion_analyzer import generate_blog_post, generate_q_and_a
 from util.loggerfactory import LoggerFactory
+from util.post_polish import polish
 from util.settings import settings
 
 logger = LoggerFactory.create_logger(__name__)
@@ -42,6 +49,25 @@ WP_BASE_URL = settings.wp_base_url
 WP_AUTH = HTTPBasicAuth(settings.wp_username, settings.wp_app_password)
 
 MANIFEST_PATH = os.path.join(POSTS_LOCAL_PATH, "redraft_manifest.json")
+REDRAFT_DIR = os.path.join(POSTS_LOCAL_PATH, "redrafts")
+
+# A fresh read must not come back materially shorter than the triage text the
+# original draft had. When it does, the source has gone wrong rather than the
+# post -- a dead media link serving the court's website is the case in point --
+# and re-drafting would replace a sound post with nothing.
+SHORTFALL_FLOOR = 0.9
+
+# Verdicts worth re-drafting. Everything else is left alone: a thin opinion has
+# nothing more to give, a dead media link would poison the result, and a post
+# that already had the whole opinion would only be reworded.
+REDRAFTABLE = ("win", "modest")
+
+# review_non_family_cases marks a criminal or civil case kept for its family-law
+# angle with this prefix, and 35 of the re-draftable posts carry it. The case
+# analysis agent knows nothing of the convention, so a regenerated headline
+# would quietly demote those posts to plain criminal-law titles on a family-law
+# blog. Carry the prefix across instead.
+CROSSOVER_PREFIX = "CROSSOVER: "
 
 # Phrases a draft uses when it knows it only saw part of the opinion. Matched
 # against the stored body, so this finds the symptom rather than guessing from
@@ -405,6 +431,313 @@ def print_survey(manifest: Dict[str, Any]) -> None:
     print("   manifest                 : {}".format(MANIFEST_PATH))
 
 
+# --------------------------------------------------------------- generate
+
+
+def redraft_path(case_number: str, suffix: str) -> str:
+    return os.path.join(REDRAFT_DIR, f"{case_number}.{suffix}")
+
+
+async def library_fields(new_body: str, headline: str) -> Dict[str, str]:
+    """Regenerate the opinion library's summary and takeaway from a new body.
+
+    Only those two. The slug is the page's URL and the category is a curated
+    taxonomy, so both stay frozen -- the point of this exercise is that nothing
+    moves.
+    """
+    subjects, _ = legal_subject_repo.select_many({})
+    categories = ", ".join(c.id for c in subjects)
+    prompt = migration_user_prompt.format(
+        headline=headline, markdown_body=new_body, defined_categories=categories)
+    result = await get_migration_extraction_agent().run(user_prompt=prompt)
+    return {
+        "summary": result.output.brief_summary,
+        "litigation_takeaway": result.output.litigation_takeaway,
+    }
+
+
+async def generate_one(entry: Dict[str, Any], semaphore: asyncio.Semaphore,
+                       with_library: bool) -> Dict[str, Any]:
+    """Re-draft a single case from the full opinion. Writes no live content."""
+    async with semaphore:
+        case_number = entry["case_number"]
+        row = opinion_tracking_repo.select_one(condition={"id": entry["id"]})
+        if not row:
+            return {"case_number": case_number, "state": "skipped", "why": "no tracking row"}
+
+        text = await opinion_pdf_text(row)
+        if not text:
+            return {"case_number": case_number, "state": "skipped",
+                    "why": "no usable opinion text"}
+
+        had = len(row.opinion_text or "")
+        if had and len(text) < had * SHORTFALL_FLOOR:
+            # The guard that matters. Refusing here is the whole reason the
+            # dead-link cases cannot quietly destroy a good post.
+            return {"case_number": case_number, "state": "refused",
+                    "why": f"fresh read is {len(text):,} chars against {had:,} stored; "
+                           "the source looks wrong, not the post"}
+
+        logger.info("Re-drafting %s from %s chars", case_number, f"{len(text):,}")
+        analysis = await analyze_with_full_text(row.case_name or row.headline, text,
+                                                row.opinion_date)
+        row.headline = analysis.headline or row.headline
+        row.legal_issue = analysis.legal_issue or row.legal_issue
+        row.holding = analysis.holding or row.holding
+        row.seo_title = analysis.seo_title or row.seo_title
+        row.seo_focus_kw = analysis.seo_focus_kw or row.seo_focus_kw
+        row.meta_description = analysis.meta_description or row.meta_description
+
+        was_crossover = (entry.get("headline") or "").upper().startswith("CROSSOVER")
+        if was_crossover and not row.headline.upper().startswith("CROSSOVER"):
+            row.headline = CROSSOVER_PREFIX + row.headline
+
+        body = await generate_blog_post(row, text)
+        if not body:
+            return {"case_number": case_number, "state": "failed", "why": "no body generated"}
+        try:
+            q_and_a = await generate_q_and_a(row, text)
+        except Exception as e:
+            logger.error("Q&A failed for %s: %s", case_number, e)
+            q_and_a = []
+
+        headline, body, rules = polish(row.headline, body, row.opinion_date, case_number)
+
+        result: Dict[str, Any] = {
+            "case_number": case_number,
+            "id": row.id,
+            "case_key": row.case_key,
+            "state": "generated",
+            "chars_read": len(text),
+            "chars_stored": had,
+            "polish_rules": rules,
+            "crossover": was_crossover,
+            "old": {"headline": entry.get("headline"), "body_chars": 0},
+            "new": {
+                "headline": headline,
+                "body": body,
+                "legal_issue": row.legal_issue,
+                "holding": row.holding,
+                "seo_title": row.seo_title,
+                "seo_focus_kw": row.seo_focus_kw,
+                "meta_description": row.meta_description,
+                "q_and_a": [qa.model_dump() for qa in q_and_a],
+            },
+            "wordpress": entry.get("wordpress"),
+            "library": entry.get("library"),
+        }
+
+        if with_library and entry.get("library"):
+            try:
+                result["new"].update(await library_fields(body, headline))
+            except Exception as e:
+                logger.error("Library field regeneration failed for %s: %s", case_number, e)
+                result["library_error"] = str(e)[:160]
+
+        os.makedirs(REDRAFT_DIR, exist_ok=True)
+        with open(redraft_path(case_number, "json"), "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+        with open(redraft_path(case_number, "md"), "w", encoding="utf-8") as f:
+            f.write(f"# {headline}\n\n_{case_number} -- re-drafted from "
+                    f"{len(text):,} characters_\n\n---\n\n{body}\n")
+        return result
+
+
+async def generate(cases: Optional[List[str]] = None, limit: Optional[int] = None,
+                   with_library: bool = True,
+                   max_concurrent: int = settings.max_concurrent_llm_calls) -> List[Dict[str, Any]]:
+    """Re-draft the cases the survey marked worth re-drafting."""
+    if not os.path.exists(MANIFEST_PATH):
+        raise SystemExit(f"No manifest at {MANIFEST_PATH}; run the survey phase first.")
+    with open(MANIFEST_PATH, encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    chosen = [e for e in manifest["entries"] if e["verdict"] in REDRAFTABLE]
+    if cases:
+        wanted = set(cases)
+        chosen = [e for e in chosen if e["case_number"] in wanted]
+        missing = wanted - {e["case_number"] for e in chosen}
+        for m in sorted(missing):
+            logger.warning("%s is not in the manifest as re-draftable; skipping.", m)
+    if limit:
+        chosen = chosen[:limit]
+
+    logger.info("Re-drafting %d case(s) with up to %d concurrent calls.",
+                len(chosen), max_concurrent)
+    semaphore = asyncio.Semaphore(max_concurrent)
+    results = await asyncio.gather(
+        *[generate_one(e, semaphore, with_library) for e in chosen])
+
+    counts: Dict[str, int] = {}
+    for r in results:
+        counts[r["state"]] = counts.get(r["state"], 0) + 1
+    print()
+    print("=" * 92)
+    print("GENERATED")
+    for state, n in sorted(counts.items()):
+        print("   {:<10} {}".format(state, n))
+    for r in results:
+        if r["state"] != "generated":
+            print("   {:<17} {:<9} {}".format(r["case_number"], r["state"], r.get("why", "")))
+    print()
+    print("   previews in {}".format(REDRAFT_DIR))
+    print("   review the .md files, then: python redraft.py apply --dry-run")
+    return list(results)
+
+
+# ------------------------------------------------------------------ apply
+
+
+def wp_payload(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The WordPress update body: only what changes, never what anchors the URL.
+
+    slug, status and date are deliberately absent. Omitted, WordPress keeps the
+    permalink, keeps the post published, and keeps its publish date while
+    bumping modified -- an edit, with a revision filed, not a new post.
+    """
+    new = result["new"]
+    html = markdown.markdown(
+        f"{new['body']}\n\n~~{result['case_key']}~~",
+        extensions=["extra", "nl2br", "sane_lists"],
+    )
+    return {
+        "title": new["headline"],
+        "content": html,
+        "meta": {
+            "_yoast_wpseo_title": new.get("seo_title") or new["headline"],
+            "_yoast_wpseo_metadesc": (new.get("meta_description")
+                                      or new.get("legal_issue") or "")[:156],
+            "_yoast_wpseo_focuskw": new.get("seo_focus_kw") or "Texas Family Law Case Update",
+            "_yoast_wpseo_author": "Thomas J. Daley",
+            "case_id": result["case_key"] or "",
+        },
+    }
+
+
+def apply_one(result: Dict[str, Any], dry_run: bool) -> Dict[str, Any]:
+    """Push one re-draft in place to the blog and the opinion library."""
+    case_number = result["case_number"]
+    report: Dict[str, Any] = {"case_number": case_number, "blog": "-", "library": "-",
+                              "tracking": "-"}
+
+    wp = result.get("wordpress") or {}
+    post_id = wp.get("id")
+    if not post_id:
+        report["blog"] = "no post id"
+    elif wp.get("state") not in ("publish", "draft", "private", "pending", "future"):
+        report["blog"] = f"unexpected state {wp.get('state')}"
+    else:
+        payload = wp_payload(result)
+        if dry_run:
+            report["blog"] = "would edit #{} ({} chars, title {!r})".format(
+                post_id, len(payload["content"]), payload["title"][:48])
+        else:
+            resp = requests.post(f"{WP_BASE_URL}/posts/{post_id}", json=payload,
+                                 auth=WP_AUTH, timeout=60)
+            if resp.status_code == 200:
+                got = resp.json()
+                report["blog"] = "edited #{} (slug {} unchanged)".format(post_id, got.get("slug"))
+                if got.get("slug") != wp.get("slug"):
+                    report["blog"] = "SLUG CHANGED on #{}: {} -> {}".format(
+                        post_id, wp.get("slug"), got.get("slug"))
+            else:
+                report["blog"] = f"HTTP {resp.status_code}: {resp.text[:120]}"
+
+    lib = result.get("library") or {}
+    if not lib.get("id"):
+        report["library"] = "not in the library"
+    else:
+        new = result["new"]
+        update: Dict[str, Any] = {
+            "blog_post": new["body"],
+            "q_and_a": new.get("q_and_a"),
+            "seo_title": new.get("seo_title"),
+            "seo_focus_kw": new.get("seo_focus_kw"),
+            "meta_description": new.get("meta_description"),
+            # Null this so index_opinions_with_google picks the page up again and
+            # tells Google the URL was updated.
+            "google_index_requested_at": None,
+        }
+        if new.get("summary"):
+            update["summary"] = new["summary"]
+        if new.get("litigation_takeaway"):
+            update["litigation_takeaway"] = new["litigation_takeaway"]
+        if dry_run:
+            report["library"] = "would update row {} (slug {} and category frozen)".format(
+                lib["id"], lib["slug"])
+        else:
+            try:
+                court_opinion_repo.update(lib["id"], update)
+                report["library"] = "updated row {} (slug {} unchanged)".format(
+                    lib["id"], lib["slug"])
+            except Exception as e:
+                report["library"] = f"error: {str(e)[:120]}"
+
+    if dry_run:
+        report["tracking"] = "would update row {}".format(result["id"])
+    else:
+        try:
+            row = opinion_tracking_repo.select_one(condition={"id": result["id"]})
+            if row:
+                new = result["new"]
+                row.headline = new["headline"]
+                row.body = new["body"]
+                row.legal_issue = new.get("legal_issue") or row.legal_issue
+                row.holding = new.get("holding") or row.holding
+                row.seo_title = new.get("seo_title")
+                row.seo_focus_kw = new.get("seo_focus_kw")
+                row.meta_description = new.get("meta_description")
+                row.q_and_a = new.get("q_and_a")
+                opinion_tracking_repo.update(row.id, row.model_dump(mode="json"))
+                report["tracking"] = f"updated row {row.id}"
+        except Exception as e:
+            report["tracking"] = f"error: {str(e)[:120]}"
+
+    return report
+
+
+def apply_redrafts(cases: Optional[List[str]] = None, dry_run: bool = True,
+                   limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Push generated re-drafts in place. Dry run unless told otherwise."""
+    if not os.path.isdir(REDRAFT_DIR):
+        raise SystemExit(f"No re-drafts at {REDRAFT_DIR}; run the generate phase first.")
+
+    paths = sorted(glob.glob(os.path.join(REDRAFT_DIR, "*.json")))
+    results: List[Dict[str, Any]] = []
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            r = json.load(f)
+        if r.get("state") != "generated":
+            continue
+        if cases and r["case_number"] not in set(cases):
+            continue
+        results.append(r)
+    if limit:
+        results = results[:limit]
+
+    print()
+    print("=" * 108)
+    print("{} {} re-draft(s){}".format(
+        "APPLYING" if not dry_run else "DRY RUN for", len(results),
+        "" if not dry_run else " -- nothing will be written"))
+    print("=" * 108)
+    reports = []
+    for r in results:
+        rep = apply_one(r, dry_run)
+        reports.append(rep)
+        print("  {:<17} blog: {}".format(rep["case_number"], rep["blog"]))
+        print("  {:<17} lib : {}".format("", rep["library"]))
+        print("  {:<17} db  : {}".format("", rep["tracking"]))
+    bad = [r for r in reports
+           if "error" in r["blog"].lower() or "HTTP" in r["blog"]
+           or "SLUG CHANGED" in r["blog"] or "error" in r["library"].lower()]
+    print("-" * 108)
+    print("  {} applied, {} with problems".format(len(reports) - len(bad), len(bad)))
+    if dry_run:
+        print("  re-run with --apply to write them")
+    return reports
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -417,8 +750,25 @@ def main() -> None:
     s.add_argument("--refetch-broken", action="store_true",
                    help="Re-download PDFs that hold site chrome instead of an opinion")
 
+    g = sub.add_parser("generate", help="Re-draft the worthwhile cases into previews")
+    g.add_argument("--case", action="append", default=[], help="Case number; repeatable")
+    g.add_argument("--limit", type=int, default=None, help="Re-draft only the first N")
+    g.add_argument("--no-library", action="store_true",
+                   help="Skip regenerating the opinion library summary and takeaway")
+
+    a = sub.add_parser("apply", help="Push generated re-drafts in place")
+    a.add_argument("--case", action="append", default=[], help="Case number; repeatable")
+    a.add_argument("--limit", type=int, default=None, help="Apply only the first N")
+    a.add_argument("--apply", action="store_true",
+                   help="Actually write; without it this is a dry run")
+
     args = parser.parse_args()
-    if args.phase == "survey":
+    if args.phase == "generate":
+        asyncio.run(generate(cases=args.case or None, limit=args.limit,
+                             with_library=not args.no_library))
+    elif args.phase == "apply":
+        apply_redrafts(cases=args.case or None, dry_run=not args.apply, limit=args.limit)
+    elif args.phase == "survey":
         manifest = asyncio.run(survey(limit=args.limit,
                                       skip_wordpress=args.skip_wordpress,
                                       refetch_broken=args.refetch_broken))
