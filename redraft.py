@@ -38,6 +38,7 @@ from agents.post_migration_agent import (get_migration_extraction_agent,
 from core import (POSTS_LOCAL_PATH, analyze_with_full_text, get_opinion_pdf_path,
                   is_site_chrome, opinion_pdf_text)
 from db.connection import court_opinion_repo, legal_subject_repo, opinion_tracking_repo
+from db.models.opinion_tracking import QandA
 from opinion_analyzer import generate_blog_post, generate_q_and_a
 from util.loggerfactory import LoggerFactory
 from util.post_polish import polish
@@ -544,7 +545,7 @@ async def generate_one(entry: Dict[str, Any], semaphore: asyncio.Semaphore,
 
 
 async def generate(cases: Optional[List[str]] = None, limit: Optional[int] = None,
-                   with_library: bool = True,
+                   with_library: bool = True, skip_existing: bool = False,
                    max_concurrent: int = settings.max_concurrent_llm_calls) -> List[Dict[str, Any]]:
     """Re-draft the cases the survey marked worth re-drafting."""
     if not os.path.exists(MANIFEST_PATH):
@@ -559,6 +560,13 @@ async def generate(cases: Optional[List[str]] = None, limit: Optional[int] = Non
         missing = wanted - {e["case_number"] for e in chosen}
         for m in sorted(missing):
             logger.warning("%s is not in the manifest as re-draftable; skipping.", m)
+    if skip_existing:
+        already = {os.path.basename(x)[:-5]
+                   for x in glob.glob(os.path.join(REDRAFT_DIR, "*.json"))}
+        before = len(chosen)
+        chosen = [e for e in chosen if e["case_number"] not in already]
+        if before != len(chosen):
+            logger.info("Skipping %d case(s) already generated.", before - len(chosen))
     if limit:
         chosen = chosen[:limit]
 
@@ -594,23 +602,29 @@ def wp_payload(result: Dict[str, Any]) -> Dict[str, Any]:
     slug, status and date are deliberately absent. Omitted, WordPress keeps the
     permalink, keeps the post published, and keeps its publish date while
     bumping modified -- an edit, with a revision filed, not a new post.
+
+    No meta block. thomasjdaley.com does not run Yoast, and its REST route
+    registers only five meta keys, none of them ours, so the _yoast_wpseo_*
+    and case_id fields this used to send were silently discarded on every
+    post. The excerpt is the field that actually reaches the page: Jetpack
+    builds og:description from it, and without one it falls back to the
+    body's opening citation line. The case key still travels in the body
+    marker, which is what the DB join actually reads.
     """
     new = result["new"]
     html = markdown.markdown(
         f"{new['body']}\n\n~~{result['case_key']}~~",
         extensions=["extra", "nl2br", "sane_lists"],
     )
+    excerpt = (new.get("meta_description") or "").strip()
+    if not excerpt:
+        excerpt = (new.get("summary") or new.get("legal_issue") or "").strip()
+        if len(excerpt) > 300:
+            excerpt = excerpt[:297].rsplit(" ", 1)[0] + "..."
     return {
         "title": new["headline"],
         "content": html,
-        "meta": {
-            "_yoast_wpseo_title": new.get("seo_title") or new["headline"],
-            "_yoast_wpseo_metadesc": (new.get("meta_description")
-                                      or new.get("legal_issue") or "")[:156],
-            "_yoast_wpseo_focuskw": new.get("seo_focus_kw") or "Texas Family Law Case Update",
-            "_yoast_wpseo_author": "Thomas J. Daley",
-            "case_id": result["case_key"] or "",
-        },
+        "excerpt": excerpt,
     }
 
 
@@ -631,6 +645,7 @@ def apply_one(result: Dict[str, Any], dry_run: bool) -> Dict[str, Any]:
         if dry_run:
             report["blog"] = "would edit #{} ({} chars, title {!r})".format(
                 post_id, len(payload["content"]), payload["title"][:48])
+            report["excerpt"] = payload["excerpt"]
         else:
             resp = requests.post(f"{WP_BASE_URL}/posts/{post_id}", json=payload,
                                  auth=WP_AUTH, timeout=60)
@@ -687,7 +702,8 @@ def apply_one(result: Dict[str, Any], dry_run: bool) -> Dict[str, Any]:
                 row.seo_title = new.get("seo_title")
                 row.seo_focus_kw = new.get("seo_focus_kw")
                 row.meta_description = new.get("meta_description")
-                row.q_and_a = new.get("q_and_a")
+                # Dicts after the JSON round trip; the model wants QandA.
+                row.q_and_a = [QandA(**qa) for qa in (new.get("q_and_a") or [])]
                 opinion_tracking_repo.update(row.id, row.model_dump(mode="json"))
                 report["tracking"] = f"updated row {row.id}"
         except Exception as e:
@@ -696,8 +712,23 @@ def apply_one(result: Dict[str, Any], dry_run: bool) -> Dict[str, Any]:
     return report
 
 
+def _apply_failed(rep: Dict[str, Any]) -> bool:
+    """True when a report shows the edit did not land cleanly."""
+    return ("error" in rep["blog"].lower() or "HTTP" in rep["blog"]
+            or "SLUG CHANGED" in rep["blog"] or "error" in rep["library"].lower())
+
+
+def _stamp_applied(result: Dict[str, Any]) -> None:
+    """Record the apply on the preview, so a later bulk run skips this case."""
+    result["state"] = "applied"
+    result["applied_at"] = datetime.datetime.now().isoformat(timespec="seconds")
+    with open(redraft_path(result["case_number"], "json"), "w", encoding="utf-8") as f:
+        json.dump(result, f, indent=2)
+
+
 def apply_redrafts(cases: Optional[List[str]] = None, dry_run: bool = True,
-                   limit: Optional[int] = None) -> List[Dict[str, Any]]:
+                   limit: Optional[int] = None,
+                   force: bool = False) -> List[Dict[str, Any]]:
     """Push generated re-drafts in place. Dry run unless told otherwise."""
     if not os.path.isdir(REDRAFT_DIR):
         raise SystemExit(f"No re-drafts at {REDRAFT_DIR}; run the generate phase first.")
@@ -707,7 +738,7 @@ def apply_redrafts(cases: Optional[List[str]] = None, dry_run: bool = True,
     for path in paths:
         with open(path, encoding="utf-8") as f:
             r = json.load(f)
-        if r.get("state") != "generated":
+        if r.get("state") != "generated" and not force:
             continue
         if cases and r["case_number"] not in set(cases):
             continue
@@ -725,14 +756,17 @@ def apply_redrafts(cases: Optional[List[str]] = None, dry_run: bool = True,
     for r in results:
         rep = apply_one(r, dry_run)
         reports.append(rep)
+        if not dry_run and not _apply_failed(rep):
+            _stamp_applied(r)
         print("  {:<17} blog: {}".format(rep["case_number"], rep["blog"]))
         print("  {:<17} lib : {}".format("", rep["library"]))
         print("  {:<17} db  : {}".format("", rep["tracking"]))
-    bad = [r for r in reports
-           if "error" in r["blog"].lower() or "HTTP" in r["blog"]
-           or "SLUG CHANGED" in r["blog"] or "error" in r["library"].lower()]
+        if rep.get("excerpt"):
+            print("  {:<17} desc: {}".format("", rep["excerpt"][:150]))
+    bad = [r for r in reports if _apply_failed(r)]
     print("-" * 108)
-    print("  {} applied, {} with problems".format(len(reports) - len(bad), len(bad)))
+    print("  {} {}, {} with problems".format(
+        len(reports) - len(bad), "would apply" if dry_run else "applied", len(bad)))
     if dry_run:
         print("  re-run with --apply to write them")
     return reports
@@ -755,19 +789,25 @@ def main() -> None:
     g.add_argument("--limit", type=int, default=None, help="Re-draft only the first N")
     g.add_argument("--no-library", action="store_true",
                    help="Skip regenerating the opinion library summary and takeaway")
+    g.add_argument("--skip-existing", action="store_true",
+                   help="Leave cases that already have a re-draft alone (resume a run)")
 
     a = sub.add_parser("apply", help="Push generated re-drafts in place")
     a.add_argument("--case", action="append", default=[], help="Case number; repeatable")
     a.add_argument("--limit", type=int, default=None, help="Apply only the first N")
     a.add_argument("--apply", action="store_true",
                    help="Actually write; without it this is a dry run")
+    a.add_argument("--force", action="store_true",
+                   help="Include cases already applied (re-edits them in place)")
 
     args = parser.parse_args()
     if args.phase == "generate":
         asyncio.run(generate(cases=args.case or None, limit=args.limit,
-                             with_library=not args.no_library))
+                             with_library=not args.no_library,
+                             skip_existing=args.skip_existing))
     elif args.phase == "apply":
-        apply_redrafts(cases=args.case or None, dry_run=not args.apply, limit=args.limit)
+        apply_redrafts(cases=args.case or None, dry_run=not args.apply,
+                       limit=args.limit, force=args.force)
     elif args.phase == "survey":
         manifest = asyncio.run(survey(limit=args.limit,
                                       skip_wordpress=args.skip_wordpress,
