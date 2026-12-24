@@ -21,14 +21,14 @@ import glob
 import os
 import re
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import fitz  # pyright: ignore[reportMissingTypeStubs]
 import requests
 from bs4 import BeautifulSoup
 
 from core import BROWSER_HEADERS, OPINION_LOCAL_PATH, http, is_site_chrome
-from db.connection import opinion_tracking_repo
+from db.connection import court_opinion_repo, opinion_tracking_repo
 from util.loggerfactory import LoggerFactory
 from util.settings import settings
 
@@ -170,6 +170,148 @@ def repair(case_number: str, apply_changes: bool) -> Dict[str, str]:
             "result": "every opinion document on the docket page failed verification"}
 
 
+# ---------------------------------------------------------------------------
+# The coa= parameter the old scraper never evaluated.
+#
+# Until the txcourts site rebuild, the scraper copied the opinion href straight
+# off an ASP.NET page whose coa value is built in JavaScript, and stored the
+# unevaluated expression:
+#
+#     ...&coa=" + this.CurrentWebState.CurrentCourt + @"&DT=Opinion
+#
+# SearchMedia.aspx resolves by MediaID and ignores coa, so these URLs do serve
+# the right PDF -- byte identical to the repaired form. This is cosmetic: it
+# only matters because a reader who hovers or copies the link sees the junk.
+# ---------------------------------------------------------------------------
+ARTIFACT = "CurrentWebState"
+_COA_PARAM = re.compile(r"coa=[^&<>]*CurrentWebState[^&<>]*")
+
+
+def repair_coa_param(text: Optional[str], court: str) -> Tuple[Optional[str], int]:
+    """Swap the unevaluated coa expression for the court's real parameter."""
+    if not text or ARTIFACT not in text:
+        return text, 0
+    param = court_param(court)
+    if not param:
+        return text, 0
+    fixed, n = _COA_PARAM.subn("coa=" + param, text)
+    return fixed, n
+
+
+def _all_rows(client, table: str, columns: str) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    off = 0
+    while True:
+        got = client.table(table).select(columns).range(off, off + 999).execute()
+        if not got.data:
+            return rows
+        rows += got.data
+        off += 1000
+
+
+def coa_param_targets() -> Dict[str, List[Dict[str, Any]]]:
+    """Every stored field still carrying the unevaluated expression."""
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for repo, table, cols, fields in (
+        (court_opinion_repo, "court_opinions",
+         "id,case_key,court,opinion_link,blog_post", ("opinion_link", "blog_post")),
+        (opinion_tracking_repo, "opinion_tracking",
+         "id,case_key,court,case_number,opinion_link,body", ("opinion_link", "body")),
+    ):
+        rows = _all_rows(repo.manager.client, table, cols)
+        for field in fields:
+            hits = []
+            for row in rows:
+                fixed, n = repair_coa_param(row.get(field), row.get("court"))
+                if n:
+                    hits.append({"id": row["id"], "case_key": row.get("case_key"),
+                                 "court": row.get("court"), "field": field,
+                                 "before": row[field], "after": fixed})
+            if hits:
+                out[f"{table}.{field}"] = hits
+    return out
+
+
+def _patch_wp_body(case_key: str, court: str, apply: bool) -> str:
+    """Patch the live post's HTML in place, leaving everything else alone."""
+    from util.settings import settings as _s
+    from requests.auth import HTTPBasicAuth
+    base, auth = _s.wp_base_url, HTTPBasicAuth(_s.wp_username, _s.wp_app_password)
+    r = requests.get(f"{base}/posts", params={
+        "search": case_key, "status": "publish,draft,pending,future,private",
+        "per_page": 5, "_fields": "id,status",
+    }, auth=auth, timeout=30)
+    if r.status_code != 200 or not r.json():
+        return f"post not found (HTTP {r.status_code})"
+    post_id = r.json()[0]["id"]
+    g = requests.get(f"{base}/posts/{post_id}", params={"context": "edit",
+                     "_fields": "content"}, auth=auth, timeout=30)
+    html = (g.json().get("content") or {}).get("raw") or ""
+    if ARTIFACT not in html:
+        return f"#{post_id} already clean"
+    fixed, n = repair_coa_param(html, court)
+    if not apply:
+        return f"would patch #{post_id} ({n} link(s))"
+    # content only: no slug, status or date, so the permalink cannot move.
+    w = requests.post(f"{base}/posts/{post_id}", json={"content": fixed},
+                      auth=auth, timeout=60)
+    return (f"patched #{post_id} ({n} link(s))" if w.status_code == 200
+            else f"#{post_id} HTTP {w.status_code}")
+
+
+def fix_coa_param(apply: bool) -> None:
+    """Report, and optionally repair, every unevaluated coa= expression."""
+    targets = coa_param_targets()
+    if not targets:
+        print("No stored link carries the unevaluated coa expression.")
+        return
+
+    print()
+    print("{} the coa= expression{}".format(
+        "Repairing" if apply else "Checking", ""
+        if apply else "  (dry run -- nothing will be written)"))
+    print("-" * 92)
+    total = 0
+    for where, hits in targets.items():
+        print("  {:<34} {:>6} row(s)".format(where, len(hits)))
+        total += len(hits)
+    sample = next(iter(targets.values()))[0]
+    print()
+    print("  before: ...{}".format(sample["before"][
+        max(0, sample["before"].find(ARTIFACT) - 46):][:104]))
+    print("  after : ...{}".format(sample["after"][
+        max(0, sample["after"].find("coa=") - 46):][:104]))
+    print("-" * 92)
+
+    if not apply:
+        print("  {} row(s) would change; re-run with --apply".format(total))
+        return
+
+    done = 0
+    for where, hits in targets.items():
+        table, field = where.split(".")
+        repo = court_opinion_repo if table == "court_opinions" else opinion_tracking_repo
+        client = repo.manager.client
+        for h in hits:
+            try:
+                client.table(table).update({field: h["after"]}).eq("id", h["id"]).execute()
+                done += 1
+            except Exception as e:
+                logger.error("%s id=%s: %s", where, h["id"], str(e)[:120])
+        print("  {:<34} {:>6} written".format(where, len(hits)))
+
+    bodies = targets.get("court_opinions.blog_post", [])
+    if bodies:
+        print()
+        print("  live posts:")
+        for h in bodies:
+            print("    {:<40} {}".format(
+                (h.get("case_key") or "")[:38],
+                _patch_wp_body(h["case_key"], h["court"], apply)))
+    print("-" * 92)
+    print("  {} database row(s) repaired".format(done))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -177,9 +319,15 @@ def main() -> None:
                         help="Case number to repair; repeatable")
     parser.add_argument("--scan", action="store_true",
                         help="Find every stored PDF that is site chrome")
+    parser.add_argument("--fix-coa-param", action="store_true",
+                        help="Repair stored links whose coa= holds unevaluated JavaScript")
     parser.add_argument("--apply", action="store_true",
                         help="Write the repaired link and PDF (default is a dry run)")
     args = parser.parse_args()
+
+    if args.fix_coa_param:
+        fix_coa_param(args.apply)
+        sys.exit(0)
 
     cases: List[str] = list(args.case)
     if args.scan:
