@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     notification_vendor: str = "twilio"  # Options: "twilio", "clicksend", "telegram"
 
     # For Posting to Blog
-    wp_base_url: str = "https://www.thomasjdaley.com/wp-json/wp/v2"
+    wp_base_url: str = "https://thomasjdaley.com/wp-json/wp/v2"
     wp_username: str = "tdaley"
     wp_app_password: str = ""
     author_id: int = 3
@@ -119,7 +119,7 @@ class Settings(BaseSettings):
     social_audience_public_tag: str = "audience_public"        # optional WP override tag
     social_max_posts_per_run: int = 1
     social_news_category: str = "news"  # hand-made artwork; Facebook keeps the link preview
-    social_scheduled_channels: str = "instagram,facebook,threads"  # run by `all`; remove one to pause it
+    social_scheduled_channels: str = "instagram,facebook,threads"  # run by `publish`; remove one to pause it
     social_agent_vendor: str = ""  # blank = llm_vendor
     social_agent_model: str = ""
 

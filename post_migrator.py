@@ -39,10 +39,31 @@ class QuotaExceededError(Exception):
 
 ai_client = OpenAI(api_key=settings.openai_api_key)
 
+def _wp_list(response: requests.Response) -> list:
+    """
+    Return the list in a WordPress collection response, or raise saying why not.
+
+    On an error WordPress sends a JSON object (code, message) instead of a list.
+    Iterating that yields its keys, which surfaces far away as "string indices
+    must be integers", so stop here with WordPress's own explanation.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if response.ok and isinstance(body, list):
+        return body
+    if isinstance(body, dict) and body.get("code"):
+        detail = f"{body['code']}: {body.get('message', '')}"
+    else:
+        detail = response.text[:200]
+    raise RuntimeError(f"WordPress refused the request (HTTP {response.status_code}): {detail}")
+
+
 def get_tag_id(tag_slug: str) -> Union[int, None]:
     """Fetch the ID of a tag given its slug."""
     response = requests.get(f"{WP_URL}/tags?slug={tag_slug}", auth=(WP_USER, WP_APP_PASSWORD))
-    tags = response.json()
+    tags = _wp_list(response)
     if tags:
         return tags[0]['id']
     return None
@@ -161,7 +182,7 @@ def get_posts_to_process(tag_slug: str, status: str = 'publish', per_page: int =
             'per_page': per_page, 'page': page
         }
         resp = requests.get(f"{WP_URL}/posts", params=params, auth=(WP_USER, WP_APP_PASSWORD))
-        posts = resp.json()
+        posts = _wp_list(resp)
         if not posts:
             break
         all_posts.extend(posts)

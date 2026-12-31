@@ -26,7 +26,7 @@ from social.channels.facebook import FacebookChannel
 from social.channels.threads import ThreadsChannel
 from social.card import render_card
 from social.compose import compose
-from social.source import from_wp
+from social.source import from_wp, queue_order
 from util.loggerfactory import LoggerFactory
 from util.settings import settings
 
@@ -78,7 +78,7 @@ async def publish_pending(channel_name: str, dry_run: bool = False, limit: Optio
 
     approved = get_posts_to_process(ok_name)
     held = [p for p in approved if failed_id and failed_id in p["tags"]]
-    posts = [p for p in approved if not ({done_id, failed_id} & set(p["tags"]))]
+    posts = queue_order([p for p in approved if not ({done_id, failed_id} & set(p["tags"]))])
     logger.info("%d WordPress posts approved for %s (%d held by %s)", len(posts), channel_name, len(held), failed_name)
     if held:
         report.notes.append(

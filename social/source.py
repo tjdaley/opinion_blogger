@@ -52,6 +52,17 @@ def synopsis_tag_ids() -> dict[int, str]:
     return found
 
 
+def queue_order(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order a publishing queue: roundups first, then oldest first.
+
+    WordPress returns newest first, which leaves old posts waiting for as long
+    as new ones keep being tagged. Roundups are about one particular week, so
+    they don't wait behind the backlog.
+    """
+    roundups = synopsis_tag_ids().keys()
+    return sorted(posts, key=lambda p: (not (roundups & set(p["tags"])), p["date"]))
+
+
 def _week_ending(raw: str, body: str, published: Optional[str]) -> str:
     """The roundup's week, from its own subtitle; failing that, from its date."""
     for text in (raw, body):

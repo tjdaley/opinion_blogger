@@ -32,7 +32,7 @@ from instagram import graph, storage
 from instagram.content import build_carousel
 from instagram.renderer import render_slides
 from instagram.roundup_content import build_roundup_carousel
-from social.source import from_wp
+from social.source import from_wp, queue_order
 from post_migrator import find_case_key, get_posts_to_process, get_tag_id, update_terms
 from util.loggerfactory import LoggerFactory
 from util.settings import settings
@@ -114,7 +114,7 @@ def _title(post: dict) -> str:
 
 def candidates(ok_id: int, done_id: Optional[int], failed_id: Optional[int]) -> List[dict]:
     posts = get_posts_to_process(settings.instagram_ok_tag)
-    return [p for p in posts if not ({done_id, failed_id} & set(p["tags"]))]
+    return queue_order([p for p in posts if not ({done_id, failed_id} & set(p["tags"]))])
 
 
 async def _publish_one(post: dict, opinion: CourtOpinionInDB) -> str:

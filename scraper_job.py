@@ -11,6 +11,7 @@ Usage:
     python scraper_job.py analyze          # Run opinion analyzer / blog generator
     python scraper_job.py upload           # Run WordPress uploader
     python scraper_job.py repair           # Run repair functions
+    python scraper_job.py publish          # Publish to every scheduled network (what the social timer runs)
     python scraper_job.py instagram [--dry-run]  # Publish tagged posts to Instagram
     python scraper_job.py social {threads|facebook} [--dry-run]  # Publish tagged posts
     python scraper_job.py social-preview {threads|facebook|both} <wp id|url>  # Write posts locally
@@ -316,7 +317,7 @@ async def publish_scheduled_channels() -> list[str]:
     """Run each scheduled network's publisher and return summaries worth reporting.
 
     Isolated per network: one failing (bad token, platform outage) is reported
-    and the others still run. Never raises, so it can't fail the pipeline.
+    and the others still run. Never raises.
     """
     from instagram.publisher import publish_pending as publish_instagram
     from social.publisher import publish_pending as publish_social
@@ -335,8 +336,19 @@ async def publish_scheduled_channels() -> list[str]:
             lines.append(f"{channel.title()}: error: {e}")
     return lines
 
+
+async def cmd_publish():
+    """Publish the next post on each scheduled network and report what happened."""
+    lines = await publish_scheduled_channels()
+    if lines:
+        notifier.reply("\n".join(lines))
+
+
 async def cmd_all():
-    """Run the full pipeline: scrape -> classify -> analyze -> upload -> promote -> social."""
+    """Run the full pipeline: scrape -> classify -> analyze -> upload -> promote.
+
+    Social publishing has its own timer and command (cmd_publish).
+    """
     coa_health = None
     try:
         coa_health = await cmd_scrape("all")
@@ -350,13 +362,12 @@ async def cmd_all():
         logger.exception("Pipeline run failed")
         raise
 
-    social_lines = await publish_scheduled_channels()
     scrape_line = [coa_health.summary()] if coa_health is not None else []
     for token in (oversize_summary(), missing_pdf_summary()):
         if token:
             scrape_line.append(token)
     notifier.reply("\n".join(
-        [f"Pipeline done. {notifier.status_summary()}"] + scrape_line + social_lines))
+        [f"Pipeline done. {notifier.status_summary()}"] + scrape_line))
     # Sent after the status message so the alerts are the last thing on screen.
     report_coa_health(coa_health)
     report_oversize_reads()
@@ -403,6 +414,7 @@ def main():
     subparsers.add_parser("promote-to-branding", help="Run promote to branding migration")
     subparsers.add_parser("tag-opinions", help="Run opinion tagger to add tags to opinions based on their content")
     subparsers.add_parser("seo-titles", help="Backfill SEO titles for CourtOpinions whose seo_title is NULL")
+    subparsers.add_parser("publish", help="Publish the next post on every scheduled network")
     ig = subparsers.add_parser("instagram", help="Publish WordPress posts tagged for Instagram")
     ig.add_argument("--dry-run", action="store_true", help="List what would be posted; post nothing")
     soc = subparsers.add_parser("social", help="Publish WordPress posts tagged for Threads or Facebook")
@@ -470,6 +482,8 @@ def main():
         cmd_tag_opinions()
     elif command == "seo-titles":
         asyncio.run(cmd_seo_titles())
+    elif command == "publish":
+        asyncio.run(cmd_publish())
     elif command == "social":
         asyncio.run(cmd_social(args.channel, dry_run=args.dry_run))
     elif command == "social-preview":

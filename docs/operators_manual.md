@@ -43,7 +43,9 @@ Two principles run through the whole system:
 
 ## 2. The pipeline
 
-`scraper_job.py all` runs these stages in order. Each is also runnable alone.
+`scraper_job.py all` runs these stages in order, up to and including
+`promote-to-branding`. Social publishing runs separately, on its own timer
+(`scraper_job.py publish`). Each stage is also runnable alone.
 
 ```mermaid
 flowchart TD
@@ -53,9 +55,9 @@ flowchart TD
     D --> E["upload<br/>create WordPress draft"]
     E --> F{{"YOU — review the draft,<br/>publish it, leave ok_to_publish"}}
     F --> G["promote-to-branding<br/>copy into court_opinions<br/>+ Google indexing"]
+    G --> J["Telegram report —<br/>Pipeline done + status"]
     G --> H{{"YOU — tag ok_for_instagram,<br/>ok_for_facebook, ok_for_threads"}}
-    H --> I["instagram · facebook · threads<br/>one post each per run"]
-    I --> J["Telegram report —<br/>Pipeline done + status"]
+    H --> I["publish (own timer)<br/>instagram · facebook · threads<br/>one post each per run"]
 ```
 
 **Stage by stage**
@@ -175,8 +177,11 @@ headline, two or three checkmarked takeaways, your photo and the firm logo).
 classified by a fast LLM call, and you can override either with an audience tag.
 
 **Rate:** one post per network per run (`INSTAGRAM_MAX_POSTS_PER_RUN`,
-`SOCIAL_MAX_POSTS_PER_RUN`). A backlog drains one at a time, twice a day. In a
-report, a title under `later:` with no reason in parentheses means it's simply
+`SOCIAL_MAX_POSTS_PER_RUN`). The social timer fires at 07:00, 10:00, 13:00 and
+16:00 Monday to Friday, and 08:00 and 16:00 on weekends, Central time.
+
+**Order:** weekly and SCOTX roundups first, then the oldest post by WordPress
+publish date. In a report, a title under `later:` with no reason in parentheses means it's simply
 waiting for the next run.
 
 **Running two networks at once is fine.** Firing `facebook` and `threads` from
@@ -203,11 +208,18 @@ saved `content.json` and pass that file back to `instagram-preview`.
 ### The scheduled runs
 
 `opinion-blogger.timer` fires `scraper_job.py all` at **08:00 and 16:00** server
-time. Each run ends with one Telegram message:
+time. It does not post to social networks. Each run ends with one Telegram message:
 
 ```
 Pipeline done. pending-analysis=0 pending-family-review=0 pending-blog=0
 rejected=2816 blog draft=0 awaiting promotion=11
+```
+
+`opinion-blogger-social.timer` fires `scraper_job.py publish` at 07:00, 10:00, 13:00
+and 16:00 Monday to Friday, and 08:00 and 16:00 on weekends, **Central time**. It
+sends a message only when something was posted, failed, or needs your attention:
+
+```
 Instagram: 1 published, 0 failed, 2 deferred.
   posted: … https://www.instagram.com/p/…
 ```
@@ -266,7 +278,8 @@ Run from the project directory; on the server, `venv/bin/python3.12`, on Windows
 
 | Command | Purpose |
 |---|---|
-| `scraper_job.py all` | The whole pipeline (what the timer runs) |
+| `scraper_job.py all` | The whole pipeline, without social publishing (what the pipeline timer runs) |
+| `scraper_job.py publish` | Post the next item on each network (what the social timer runs) |
 | `scraper_job.py scrape [all\|scotx\|coa]` | Scrapers only |
 | `scraper_job.py classify` | Classify `pending-analysis` rows, then crossover review |
 | `scraper_job.py analyze` | Write blog posts for `pending-blog` rows |
@@ -340,7 +353,7 @@ OPENAI_API_KEY="…"
 OPENAI_MODEL="…"
 SUPABASE_URL="…"
 SUPABASE_SERVICE_ROLE_KEY="…"
-WP_BASE_URL="https://www.thomasjdaley.com/wp-json/wp/v2"
+WP_BASE_URL="https://thomasjdaley.com/wp-json/wp/v2"
 WP_USERNAME="…"
 WP_APP_PASSWORD="…"
 NOTIFICATION_VENDOR="telegram"
@@ -428,12 +441,14 @@ Install the units from `deploy/`:
 |---|---|
 | `opinion-blogger.timer` | Fires at 08:00 and 16:00 |
 | `opinion-blogger.service` | One pipeline run (oneshot) |
+| `opinion-blogger-social.timer` | Fires Mon-Fri 07:00, 10:00, 13:00, 16:00; Sat-Sun 08:00, 16:00 (Central) |
+| `opinion-blogger-social.service` | One social publishing run (oneshot) |
 | `opinion-blogger-failure.service` | Crash alert, via `OnFailure=` |
 | `opinion-blogger-webhook.service` | The Telegram listener (uvicorn, port 8080, always on) |
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now opinion-blogger.timer opinion-blogger-webhook.service
+sudo systemctl enable --now opinion-blogger.timer opinion-blogger-social.timer opinion-blogger-webhook.service
 ```
 
 ---

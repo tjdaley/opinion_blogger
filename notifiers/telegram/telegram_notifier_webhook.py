@@ -117,8 +117,12 @@ async def _run_promote_to_branding():
     """Background task: run the promote to branding migration."""
     from post_migrator import process_workflow
     logger.info("Running promote to branding migration")
-    await process_workflow()
-    _reply("Promote to branding migration completed.")
+    try:
+        await process_workflow()
+        _reply("Promote to branding migration completed.")
+    except Exception as e:
+        logger.exception("promote failed")
+        _reply(f"promote error: {e}")
 
 async def _run_all_tasks():
     """Background task: run all tasks in sequence."""
